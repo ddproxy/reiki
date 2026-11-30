@@ -65,6 +65,7 @@ async fn tunnel(allow: &[String], allow_loopback: bool) -> String {
         connect_timeout_secs: 5,
         allow_loopback,
         close_idle_on_stop: true,
+        stop_drain_timeout_secs: 5,
         intercept: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -255,6 +256,7 @@ async fn stopping_closes_idle_tunnels_at_once_and_cuts_active_ones_after_the_dra
         connect_timeout_secs: 5,
         allow_loopback: true,
         close_idle_on_stop: true,
+        stop_drain_timeout_secs: 5,
         intercept: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -332,6 +334,7 @@ async fn a_connection_still_sending_its_connect_head_is_cut_with_the_drain() {
         connect_timeout_secs: 5,
         allow_loopback: true,
         close_idle_on_stop: true,
+        stop_drain_timeout_secs: 5,
         intercept: None,
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -385,6 +388,7 @@ fn a_shutdown_cut_logs_the_bytes_already_moved() {
                 connect_timeout_secs: 5,
                 allow_loopback: true,
                 close_idle_on_stop: true,
+                stop_drain_timeout_secs: 5,
                 intercept: None,
             };
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -433,4 +437,132 @@ fn a_shutdown_cut_logs_the_bytes_already_moved() {
         .unwrap_or_else(|| panic!("no tunnel close line was logged: {text}"));
     assert!(line.contains("bytes_up=5"), "lost upload total: {line}");
     assert!(line.contains("bytes_down=5"), "lost download total: {line}");
+}
+
+#[cfg(unix)]
+struct Running {
+    child: std::process::Child,
+    dir: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stop_cuts_a_live_tunnel_within_the_configured_bounds() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("reiki-tunnel-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("key");
+    std::fs::write(&key, format!("tunnel-stop-key-{}\n", std::process::id())).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let echo_port = echo().await;
+    let (client_port, tunnel_port) = {
+        let client = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tunnel = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        (
+            client.local_addr().unwrap().port(),
+            tunnel.local_addr().unwrap().port(),
+        )
+    };
+    let stream = reiki::auth::sha256_hex(&format!("tunnel-stop-{}", std::process::id()));
+    let config = dir.join("reiki.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+            listen = "127.0.0.1:{client_port}"
+            [upstream.api]
+            base_url = "http://127.0.0.1:1/v1"
+            [keys.k1]
+            upstream = "api"
+            file = "{}"
+            [streams.s]
+            token_sha256 = "{stream}"
+            chain = ["k1"]
+            [service]
+            shutdown_timeout_secs = 1
+            [tunnel]
+            listen = "127.0.0.1:{tunnel_port}"
+            allow = ["127.0.0.1:{echo_port}"]
+            allow_loopback = true
+            stop_drain_timeout_secs = 1
+            "#,
+            key.display()
+        ),
+    )
+    .unwrap();
+
+    let child = Command::new(env!("CARGO_BIN_EXE_reiki"))
+        .arg("--config")
+        .arg(&config)
+        .env_remove("REIKI_LISTEN")
+        .env("RUST_LOG", "warn")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut running = Running { child, dir };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if TcpStream::connect(("127.0.0.1", tunnel_port)).await.is_ok() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the tunnel never listened");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let mut client = TcpStream::connect(("127.0.0.1", tunnel_port))
+        .await
+        .unwrap();
+    client
+        .write_all(format!("CONNECT 127.0.0.1:{echo_port} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    assert!(status_line(&mut client).await.starts_with("HTTP/1.1 200"));
+    client.write_all(b"ping").await.unwrap();
+    let mut echoed = [0u8; 4];
+    client.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"ping");
+
+    let stopped = Instant::now();
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &running.child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    loop {
+        match tokio::time::timeout(Duration::from_millis(200), client.read(&mut echoed)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => break,
+            _ => {}
+        }
+        assert!(
+            stopped.elapsed() < Duration::from_secs(3),
+            "a live tunnel was not cut after the drain"
+        );
+    }
+    let mut status = None;
+    while stopped.elapsed() < Duration::from_secs(5) {
+        if let Some(exited) = running.child.try_wait().unwrap() {
+            status = Some(exited);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let status = status.expect("reiki did not stop within shutdown grace plus tunnel drain");
+    assert!(status.success(), "{status}");
 }

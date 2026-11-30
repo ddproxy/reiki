@@ -75,11 +75,11 @@ Every bound listener must have a distinct address. Docs examples use `4099` for 
 
 | Signal | Effect |
 | --- | --- |
-| `SIGTERM`, `SIGINT` | All listeners stop accepting. Idle keep-alive connections close. Requests in flight get `[service] shutdown_timeout_secs` (default 25, range 1 to 300) to finish. Then the request log and state file are written and Reiki exits 0. |
+| `SIGTERM`, `SIGINT` | All listeners stop accepting. Idle keep-alive connections close. Requests in flight get `[service] shutdown_timeout_secs` (default 25, range 1 to 300) to finish; live tunnels get `[tunnel] stop_drain_timeout_secs` (default 5) and are then cut. Then the request log and state file are written and Reiki exits 0. |
 | A second `SIGTERM` or `SIGINT` | Exits at once with status `128 + signal`: 143 or 130. |
 | `SIGHUP` | Reloads config, key files, plugin settings, interception CA files and peer TLS files, like `POST /v1/reload`. See [reload vs restart](#reload-vs-restart). |
 
-A streamed response still running when the drain ends is cut. With `[tunnel] close_idle_on_stop = true` (the default), tunnels with no bytes in either direction for at least one second close as soon as the stop begins; active tunnel connections get the same drain time and are then cut. Keep `TimeoutStopSec` above `shutdown_timeout_secs`.
+A streamed response still running when the drain ends is cut. With `[tunnel] close_idle_on_stop = true` (the default), tunnels with no bytes in either direction for at least one second close as soon as the stop begins; active tunnel connections get `stop_drain_timeout_secs` (0 to 60) and are then cut. A stop finishes within `shutdown_timeout_secs` plus that bound, then writes the request log and state; keep `TimeoutStopSec` above that total.
 
 With `Type=notify`, Reiki sends `READY=1` after every listener binds and `STOPPING=1` when a stop begins. With `WatchdogSec=`, it sends `WATCHDOG=1` at half the period while the async runtime is alive. Without `NOTIFY_SOCKET` these calls do nothing. Each client and upstream connection uses a file descriptor; the client listener admits 1024 connections by default, and Reiki warns at start when the soft limit is below 4096. Exit status is 0 after a clean stop, 1 for config, key, plugin, state-directory or bind failure, 143 or 130 after a second stop signal; CLI usage errors use 2. See [CLI](cli.md).
 
@@ -117,13 +117,18 @@ ProtectControlGroups=true
 RestrictNamespaces=true
 RestrictRealtime=true
 LockPersonality=true
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryDenyWriteExecute=true
 UMask=0077
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-`ReadWritePaths=/etc/reiki` lets Reiki write `<config>.state` beside the config; it also makes the key files writable, so keep keys elsewhere if that matters. Add a `ReadWritePaths=` entry for a service log or request log outside `StateDirectory`. A forwarder inherits these limits; check `systemd-analyze security reiki` before adding `SystemCallFilter=` or `MemoryDenyWriteExecute=`, which some JavaScript runtimes may not tolerate. Forwarders run as child commands or Unix sockets; a socket in a group- or other-writable directory needs `expect_uid`. See [providers](providers.md).
+`ReadWritePaths=/etc/reiki` lets Reiki write `<config>.state` beside the config; it also makes the key files writable, so keep keys elsewhere if that matters. Add a `ReadWritePaths=` entry for a service log or request log outside `StateDirectory`.
+
+The seccomp directives were checked with a libseccomp equivalent of `@system-service` for command and socket forwarders, rustls upstream TLS and CONNECT interception; verify them on the target host. `SystemCallFilter=@system-service` is a whitelist inherited by forwarder children, so add the syscalls an unusual command needs. `MemoryDenyWriteExecute=true` blocks RWX mappings and exec `mprotect`: remove it for `plugin-wasm` or JIT command forwarders, which need W+X memory. Forwarders run as child commands or Unix sockets; a socket in a group- or other-writable directory needs `expect_uid`. See [plugins](plugins.md) and [providers](providers.md).
 
 ## First-start checklist
 
@@ -180,7 +185,7 @@ WantedBy=multi-user.target
    reiki --config /etc/reiki/reiki.toml
    ```
 
-   `check` prints `caps:`, `peers:` and `ok:` lines. `keys --check` exits 0 when every key file is clean, 1 for a file problem or permission warning and 2 when the config cannot be read.
+   `check` prints `state:`, `caps:`, `peers:` and `ok:` lines. `keys --check` exits 0 when every key file is clean, 1 for a file problem or permission warning and 2 when the config cannot be read.
 
 5. From another terminal, check both listeners:
 
@@ -286,6 +291,7 @@ Keep the previous binary and config until verification passes, for example `/usr
 | `[streams.NAME]`: `token_sha256`, `chain`, `strategy`, `weight`, `allowed_upstreams`, `allowed_models` | Live | — | A changed token hash starts that stream's gateway counters fresh. In-flight requests keep the old chain. |
 | `[streams.NAME.limits]`: all fields, including `period_zone` | Live | — | Unchanged streams keep their counters; limits are read from the new config. |
 | `[tunnel]`: `listen`; adding or removing `[tunnel]` | — | Yes | Labels `tunnel.listen`; no listener exists until restart. |
+| `[tunnel]`: `stop_drain_timeout_secs` | — | Yes | Label `tunnel.stop_drain_timeout_secs`; open tunnels keep the cut deadline they started with. |
 | `[tunnel]`: `allow`, `connect_timeout_secs`, `allow_loopback`, `deny_private`, `close_idle_on_stop` | Live | — | Open tunnels keep their policy; new tunnels use the reloaded one. |
 | `[tunnel.intercept]`: `ca_cert`, `ca_key`, `leaf_ttl_hours`, `require_auth`, `hosts` | Live | — | The new CA is validated before swap. Open connections keep their old certificate, so clients must trust the new CA. |
 | `[tunnel.intercept]`: `ca_key_permissions` | Check only | — | The mode check runs on each reload; there is no running state to swap. |

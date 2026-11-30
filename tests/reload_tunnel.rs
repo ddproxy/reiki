@@ -149,6 +149,19 @@ fn a_new_intercepted_host_and_allow_entry_apply_in_place() {
 }
 
 #[test]
+fn a_change_to_the_tunnel_stop_drain_needs_a_restart() {
+    let rig = rig();
+    let wanted = rig.config(&["api.test"], "stop_drain_timeout_secs = 2", &ca_of(&rig));
+    let plan = rig.tunnel.plan_reload(&wanted).unwrap();
+    assert!(
+        plan.restart_needed
+            .contains(&"tunnel.stop_drain_timeout_secs".to_owned()),
+        "{:?}",
+        plan.restart_needed
+    );
+}
+
+#[test]
 fn require_auth_and_the_private_range_policy_change_live() {
     let rig = rig();
     assert!(

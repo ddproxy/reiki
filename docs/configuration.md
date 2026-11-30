@@ -324,6 +324,7 @@ A CONNECT-only forward proxy. It copies bytes without reading them unless `inter
 | `allow_loopback` | bool | `false` | Let the tunnel reach loopback addresses. For tests and local development. |
 | `deny_private` | bool | `false` | Refuse private address ranges; local, link-local and metadata addresses are always refused. |
 | `close_idle_on_stop` | bool | `true` | Close tunnels idle for at least one second when a stop begins. |
+| `stop_drain_timeout_secs` | integer | `5` | Bound for cutting active tunnels on stop, 0 to 60; `0` cuts at once. Changing it needs a restart. |
 | `intercept` | table | unset | TLS interception. |
 
 ### `[tunnel.intercept]`

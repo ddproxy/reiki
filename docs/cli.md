@@ -44,7 +44,7 @@ Starts the client listener and the admin, peer and tunnel listeners when configu
 | `1` | Startup failed: config, key files, plugin build or listener bind. |
 | `143` / `130` | Second stop signal during drain: SIGTERM / SIGINT. |
 
-SIGTERM starts a clean stop; in-flight requests get `[service] shutdown_timeout_secs`. See [deploy](deploy.md).
+SIGTERM starts a clean stop; in-flight requests get `[service] shutdown_timeout_secs` and live tunnels get `[tunnel] stop_drain_timeout_secs`. See [deploy](deploy.md).
 
 ## hash-token
 
@@ -80,6 +80,7 @@ reiki --config /etc/reiki/reiki.toml check
 | Step | Checked |
 | --- | --- |
 | Config | Parse and validate every table. See [configuration](configuration.md). |
+| State directory | Probes `<config>.state` parent for writability; prints `state: ... writable`. In `closed` mode a failure exits `1`, in `open` mode it is reported. |
 | Keys | Each key file exists, is readable, is not empty and holds at least 8 bytes. |
 | Plugins | Each `[plugins.NAME]` builds in dry-run mode. |
 | Intercept CA | Key matches, is not expired and covers every intercepted host; prints days left. |
@@ -89,6 +90,7 @@ reiki --config /etc/reiki/reiki.toml check
 Output for one upstream, one key, one stream and peers off:
 
 ```text
+state: /etc/reiki writable
 caps: client 1024 (256 per address), admin 64 (16 per address); loopback exempt from the per-address caps
 peers: disabled
 ok: 1 upstream(s), 1 key(s), 1 stream(s), listening on 127.0.0.1:4097, admin on 127.0.0.1:4098

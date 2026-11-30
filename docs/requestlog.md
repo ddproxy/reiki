@@ -14,7 +14,7 @@ body = "summary"                            # "summary", "full" or "none"
 headers = ["user-agent", "x-session-id"]
 ```
 
-At least one of `file`, `socket`, `syslog` and `[plugins.requestlog.export]` is required. Paths are absolute; a bad value, unknown key or unwritable path stops startup. `reiki check` validates the table without creating files or sockets.
+At least one of `file`, `socket`, `syslog` and `[plugins.requestlog.export]` is required. Paths are absolute; a bad value, unknown key or unwritable path stops startup. `reiki check` validates the table without creating log files or sockets.
 
 | Key | Default | Meaning |
 | --- | --- | --- |

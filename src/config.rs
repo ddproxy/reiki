@@ -1399,10 +1399,14 @@ pub struct TunnelConfig {
     /// so a broad allowlist reaches the internet and not the local network.
     #[serde(default)]
     pub deny_private: bool,
-    /// On stop, close tunnels with no recent traffic at once. Busy tunnels get the
-    /// `[service].shutdown_timeout_secs` drain before they are cut.
+    /// On stop, close tunnels with no recent traffic at once. Busy tunnels get
+    /// `stop_drain_timeout_secs` before they are cut.
     #[serde(default = "default_close_idle_on_stop")]
     pub close_idle_on_stop: bool,
+    /// Separate bound for cutting active tunnels on stop; `0` cuts at once. The process stops
+    /// within `[service].shutdown_timeout_secs` plus this bound.
+    #[serde(default = "default_stop_drain_timeout")]
+    pub stop_drain_timeout_secs: u64,
     /// Terminates TLS for listed hosts so plugins and key handling apply to tunnelled traffic.
     #[serde(default)]
     pub intercept: Option<InterceptConfig>,
@@ -1414,6 +1418,10 @@ fn default_connect_timeout() -> u64 {
 
 fn default_close_idle_on_stop() -> bool {
     true
+}
+
+fn default_stop_drain_timeout() -> u64 {
+    5
 }
 
 /// TLS interception for the tunnel: Reiki answers as the listed hosts using certificates
@@ -1777,6 +1785,8 @@ impl Config {
                 Some(format!("`{bad}` is not a valid allow entry"))
             } else if tunnel.connect_timeout_secs == 0 {
                 Some("connect_timeout_secs must be at least 1".to_owned())
+            } else if tunnel.stop_drain_timeout_secs > 60 {
+                Some("stop_drain_timeout_secs must be 0 to 60".to_owned())
             } else if listeners_collide(&tunnel.listen, &self.listen)
                 || self
                     .admin
@@ -2789,6 +2799,29 @@ mod tests {
             assert!(error.to_string().contains("[service]"), "{error}");
         }
         assert!(Config::parse("[service]\nunknown = 1\n").is_err());
+    }
+
+    #[test]
+    fn the_tunnel_stop_drain_defaults_and_validates() {
+        let with_tunnel = "[tunnel]\nlisten = \"127.0.0.1:4099\"\nallow = [\"api.test\"]\n";
+        assert_eq!(
+            Config::parse(with_tunnel)
+                .unwrap()
+                .tunnel
+                .unwrap()
+                .stop_drain_timeout_secs,
+            5
+        );
+        let set = Config::parse(&format!("{with_tunnel}stop_drain_timeout_secs = 60\n")).unwrap();
+        assert_eq!(set.tunnel.unwrap().stop_drain_timeout_secs, 60);
+        for bad in ["61", "300"] {
+            let text = format!("{with_tunnel}stop_drain_timeout_secs = {bad}\n");
+            let error = Config::parse(&text).unwrap_err();
+            assert!(
+                error.to_string().contains("stop_drain_timeout_secs"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

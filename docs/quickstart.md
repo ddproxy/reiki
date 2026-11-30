@@ -71,6 +71,7 @@ reiki --config /etc/reiki/reiki.toml
 Expected `check` output for this config, with peers off:
 
 ```text
+state: /etc/reiki writable
 caps: client 1024 (256 per address), admin 64 (16 per address); loopback exempt from the per-address caps
 peers: disabled
 ok: 1 upstream(s), 1 key(s), 1 stream(s), listening on 127.0.0.1:4097, admin on 127.0.0.1:4098

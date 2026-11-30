@@ -9,6 +9,8 @@
 - `docs/provider-health.md` and generated `docs/provider-health.openapi.json` describe the peer `/v1/health` contract; `host` and `sessions` are optional extensions, off by default.
 - Full-surface OpenAPI golden and `scripts/openapi-diff.py` report removed, renamed, retyped, newly required and constraint-changed fields.
 - `[upstream.NAME] classification_preset` selects the optional `zen-free` or `openrouter-free` phrase bundle.
+- `reiki check` prints a `state:` line for the state-directory writability probe.
+- `[tunnel] stop_drain_timeout_secs` (default 5, 0 to 60) bounds the cut of active tunnels at stop; a stop finishes within `[service] shutdown_timeout_secs` plus that bound.
 
 ### Changed
 
@@ -19,6 +21,9 @@
 - Peer health OpenAPI allows unknown fields, requires `observed`, extends enums and marks `host`/`sessions` optional.
 - Admin OpenAPI has shared `Error`/`ErrorEnvelope` schemas and content schemas for admin, stream-admin and plugin routes.
 - List routes publish bounded arrays: `/v1/status`, `/v1/stream-console`, `/v1/streams` and `/v1/usage` cap at 256 with totals; `stream-console` has a 64-record audit tail.
+- **Breaking:** `reiki check` exits 1 on a failed state-directory probe with `on_store_error = "closed"`.
+- **Breaking:** active tunnels are cut after `stop_drain_timeout_secs`, not `[service].shutdown_timeout_secs`.
+- **Breaking:** the systemd unit enables `SystemCallFilter=@system-service` and `MemoryDenyWriteExecute=true`; JIT forwarders and `plugin-wasm` need `MemoryDenyWriteExecute` removed.
 - **Breaking:** `/v1/status` no longer publishes raw filesystem paths in `peers.tls_ca[].file`; entries now carry only `ca_not_after` and `ca_days_left`.
 - **Breaking:** peer listener refusals (401/429/404/503) now return the shared JSON error envelope (`{"ok":false,"error":{"code","message"}}`) instead of empty or plain-text bodies.
 - **Breaking:** timestamps on the wire are now RFC3339 UTC strings for instants named `*_at` and integer seconds only for durations named `*_seconds`. Renamed fields: failure rows `time` -> `time_at`, stream-console `last_used` -> `last_used_at` and `expiry` -> `expires_at`, stream-console and stream audit `time` -> `time_at`, status `peers.tls_ca[].ca_not_after` and `intercept.ca_not_after` -> `ca_not_after_at`, and stream and token `created_at` values stay named but are now RFC3339 instants alongside RFC3339 `expires_at`. Persisted state and audit log file formats are unchanged; only JSON responses changed.

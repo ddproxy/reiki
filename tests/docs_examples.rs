@@ -426,6 +426,25 @@ fn documentation_links_resolve() {
     }
 }
 
+#[test]
+fn the_systemd_unit_documents_validated_hardening() {
+    let source = text("docs/deploy.md");
+    let unit = source
+        .split("```ini")
+        .nth(1)
+        .unwrap_or_else(|| panic!("docs/deploy.md has no unit"))
+        .split("```")
+        .next()
+        .unwrap();
+    assert!(unit.contains("SystemCallFilter=@system-service"), "{unit}");
+    assert!(unit.contains("SystemCallErrorNumber=EPERM"), "{unit}");
+    assert!(unit.contains("MemoryDenyWriteExecute=true"), "{unit}");
+    assert!(
+        source.contains("JIT command forwarders") && source.contains("plugin-wasm"),
+        "the JIT exceptions must stay documented"
+    );
+}
+
 #[tokio::test]
 async fn readme_proof_runs_against_a_throwaway_instance() {
     let scratch = Scratch::new("smoke");

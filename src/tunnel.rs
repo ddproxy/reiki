@@ -110,6 +110,8 @@ impl Policy {
 pub struct Tunnel {
     policy: RwLock<Arc<Policy>>,
     interceptor: Option<Arc<Interceptor>>,
+    /// Fixed at startup: changing it needs a restart so open tunnels keep one cut deadline.
+    drain: Duration,
 }
 
 /// A validated change to the tunnel, ready to apply without any further failure.
@@ -127,6 +129,7 @@ impl Tunnel {
         Self {
             policy: RwLock::new(Arc::new(Policy::from_config(config))),
             interceptor: None,
+            drain: Duration::from_secs(config.stop_drain_timeout_secs),
         }
     }
 
@@ -176,6 +179,9 @@ impl Tunnel {
             ));
         }
         let mut restart_needed = Vec::new();
+        if self.drain != Duration::from_secs(config.stop_drain_timeout_secs) {
+            restart_needed.push("tunnel.stop_drain_timeout_secs".to_owned());
+        }
         let intercept = match (&self.interceptor, &config.intercept) {
             (Some(running), Some(wanted)) => {
                 let plan = running.plan_reload(wanted)?;
@@ -541,13 +547,8 @@ fn log_cut(peer: SocketAddr, started: Instant, traffic: &Traffic) {
 
 /// Serves CONNECT requests until the listener fails.
 pub async fn serve(listener: TcpListener, tunnel: Arc<Tunnel>) {
-    serve_until(
-        listener,
-        tunnel,
-        crate::lifecycle::stopped(),
-        crate::serve::drain_timeout(),
-    )
-    .await;
+    let drain = tunnel.drain;
+    serve_until(listener, tunnel, crate::lifecycle::stopped(), drain).await;
 }
 
 /// Same as [`serve`], with the stop signal and drain time supplied so tests can drive a stop
@@ -947,6 +948,7 @@ mod tests {
                 close_idle_on_stop: true,
             })),
             interceptor: None,
+            drain: Duration::from_secs(5),
         }
     }
 
@@ -1067,6 +1069,7 @@ mod tests {
                 close_idle_on_stop: true,
             })),
             interceptor: None,
+            drain: Duration::from_secs(5),
         };
         assert!(t.reachable(&"127.0.0.1:1".parse().unwrap()));
         assert!(t.reachable(&"[::1]:1".parse().unwrap()));

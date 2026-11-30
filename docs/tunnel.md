@@ -20,7 +20,8 @@ HTTPS_PROXY=http://127.0.0.1:4098 NO_PROXY=127.0.0.1,localhost some-client
 | `connect_timeout_secs` | 10 | Wait for the destination to accept the connection. |
 | `allow_loopback` | false | Permit loopback destinations. For tests and local development only. |
 | `deny_private` | false | Refuse RFC 1918, `100.64.0.0/10` and IPv6 unique-local addresses. Use with a broad `allow` list so the tunnel reaches the internet, not the local network. |
-| `close_idle_on_stop` | true | On stop, close tunnels idle for at least one second at once; active tunnels get the configured drain. |
+| `close_idle_on_stop` | true | On stop, close tunnels idle for at least one second at once; active tunnels get the tunnel drain below. |
+| `stop_drain_timeout_secs` | 5 | Bound for cutting active tunnels on stop, 0 to 60; `0` cuts at once. |
 | `intercept` | none | Read traffic for chosen hosts; see [interception](#interception). |
 
 ## What it does and does not do
@@ -29,8 +30,8 @@ HTTPS_PROXY=http://127.0.0.1:4098 NO_PROXY=127.0.0.1,localhost some-client
 - Reiki resolves names itself and refuses with 502 any name resolving to a loopback, unspecified, link-local or multicast address. It also refuses `100.100.100.200`, `168.63.129.16` and `fd00:ec2::254`. Private ranges are permitted unless `deny_private` is set; other interface addresses are not filtered, so avoid `allow = ["*"]`.
 - Each closed tunnel is logged at `info` with destination, bytes in each direction and duration. Nothing inside an opaque tunnel is visible: no request log, placeholders, key injection or failover.
 - At most 512 tunnels run at once and 64 from one peer address; more get 503. A CONNECT head must arrive within 10 seconds, and an opaque tunnel is closed after one hour.
-- A clean stop closes idle tunnels immediately with `close_idle_on_stop = true`; moving tunnels get the full drain, bounded by `[service] shutdown_timeout_secs`.
-- Reload changes `allow`, `deny_private`, `allow_loopback`, `connect_timeout_secs` and `close_idle_on_stop` without a restart; open tunnels keep their original policy. A new `listen` address needs a restart. See [reload](troubleshooting.md#reload).
+- A clean stop closes idle tunnels immediately with `close_idle_on_stop = true`; moving tunnels get `stop_drain_timeout_secs` and are then cut. The process stops within `[service] shutdown_timeout_secs` plus that bound.
+- Reload changes `allow`, `deny_private`, `allow_loopback`, `connect_timeout_secs` and `close_idle_on_stop` without a restart; open tunnels keep their original policy. A new `listen` address or a changed `stop_drain_timeout_secs` needs a restart. See [reload](troubleshooting.md#reload).
 
 ## Interception
 

@@ -1339,7 +1339,7 @@ async fn main() {
             state_path.set_extension("state");
         }
     }
-    let host = PluginHost::with_state_path(state_path);
+    let host = PluginHost::with_state_path(state_path.clone());
     let plugins = PluginChain::build_with_host(&plugin_tables, &builtin(), &host)
         .unwrap_or_else(|e| fail(&format!("config: {e}")));
     let env_listen = std::env::var("REIKI_LISTEN").ok();
@@ -1368,7 +1368,25 @@ async fn main() {
         fail("peers listen must differ from the client listen address");
     }
 
+    let state_dir = reiki::state::path_for(&cli.config)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_owned();
+
     if let Some(Command::Check) = cli.command {
+        match reiki::state::check_writable_startup(
+            &state_dir,
+            "state directory",
+            config.gateway.on_store_error,
+        ) {
+            Ok(None) => println!("state: {} writable", state_dir.display()),
+            Ok(Some(warning)) => println!("state: {warning}"),
+            Err(e) => {
+                println!("state: {e}");
+                fail(&e);
+            }
+        }
         if let Some(intercept) = config.tunnel.as_ref().and_then(|t| t.intercept.as_ref()) {
             match reiki::intercept::check_ca(intercept) {
                 Ok(days) => println!("intercept CA valid for {days} more day(s)"),
@@ -1428,13 +1446,8 @@ async fn main() {
         return;
     }
 
-    let state_path = reiki::state::path_for(&cli.config);
-    let state_dir = state_path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
     match reiki::state::check_writable_startup(
-        state_dir,
+        &state_dir,
         "state directory",
         config.gateway.on_store_error,
     ) {
@@ -1451,6 +1464,11 @@ async fn main() {
     reiki::serve::set_drain_timeout(std::time::Duration::from_secs(
         config.service.shutdown_timeout_secs,
     ));
+    let tunnel_drain = tunnel_config
+        .as_ref()
+        .map_or(std::time::Duration::ZERO, |tunnel| {
+            std::time::Duration::from_secs(tunnel.stop_drain_timeout_secs)
+        });
     reiki::lifecycle::spawn_signal_handler();
     reiki::lifecycle::warn_if_open_files_low();
     reiki::notify::spawn_watchdog();
@@ -1469,7 +1487,7 @@ async fn main() {
     app.set_config_path(cli.config.clone());
     app.set_logging(Arc::clone(&logging));
     if let Some(settings) = &stream_admin_config {
-        let manager = reiki::stream_admin::Manager::new(settings, state_dir);
+        let manager = reiki::stream_admin::Manager::new(settings, &state_dir);
         app.set_stream_admin(Arc::clone(&manager));
         manager.reload_from_disk();
     }
@@ -1554,7 +1572,7 @@ async fn main() {
     )
     .await;
     // The client listener has drained; the others started draining at the same moment.
-    let grace = reiki::serve::drain_timeout() + std::time::Duration::from_secs(2);
+    let grace = reiki::serve::drain_timeout().max(tunnel_drain) + std::time::Duration::from_secs(2);
     for task in listeners {
         let _ = tokio::time::timeout(grace, task).await;
     }

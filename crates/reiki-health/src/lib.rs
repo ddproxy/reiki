@@ -24,13 +24,11 @@ pub struct Health {
     pub age_seconds: u64,
     pub upstreams: Vec<Upstream>,
     /// True when the publisher had more keyed upstreams than the documented bound.
-    #[serde(default)]
     pub upstreams_truncated: bool,
     /// Passthrough upstreams Reiki has observed. These carry no key state; a reader synthesises
     /// display-only upstream entries so they can be seen beside keyed upstreams.
     pub observed: Vec<ObservedUpstream>,
     /// True when the publisher had more observed entries than the documented bound.
-    #[serde(default)]
     pub observed_truncated: bool,
     /// Counts of recent key failures by class over the peer's bounded ring. Counts only: the
     /// bodies behind them never leave the peer.
@@ -273,7 +271,6 @@ pub struct Upstream {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<KeyView>>,
     /// True when the labelled keys were capped at the documented bound.
-    #[serde(default)]
     pub keys_truncated: bool,
     /// Attempts in the last hour; absent with `expose_usage = false`.
     #[serde(
@@ -342,7 +339,6 @@ struct UpstreamWire {
     capacity_group: Option<String>,
     #[serde(default)]
     keys: Option<Vec<KeyView>>,
-    #[serde(default)]
     keys_truncated: bool,
     #[serde(default, deserialize_with = "usage_u64")]
     requests_1h: Option<u64>,

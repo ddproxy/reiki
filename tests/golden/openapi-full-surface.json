@@ -526,6 +526,11 @@
                                   "type": "string"
                                 }
                               },
+                              "required": [
+                                "name",
+                                "state",
+                                "cooldown_seconds"
+                              ],
                               "type": "object"
                             },
                             "maxItems": 256,

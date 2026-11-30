@@ -1,0 +1,160 @@
+{
+  "age_seconds": 0,
+  "failures": {
+    "rate_limited": 1,
+    "transient": 2
+  },
+  "gateway": {
+    "requests": 12,
+    "store_errors": 0,
+    "tokens": 345
+  },
+  "host": {
+    "cores": 8,
+    "disks": [
+      {
+        "available_bytes": 51200,
+        "roles": [
+          "config",
+          "state"
+        ],
+        "total_bytes": 102400,
+        "used_percent": 50.0
+      }
+    ],
+    "disks_truncated": false,
+    "load_average": [
+      0.5,
+      0.4,
+      0.3
+    ],
+    "memory": {
+      "available_bytes": 8192,
+      "swap_free_bytes": 4096,
+      "swap_total_bytes": 4096,
+      "total_bytes": 16384
+    }
+  },
+  "instance": "edge-a",
+  "observed": [
+    {
+      "account": "alpha",
+      "cooldown_class": "rate_limited",
+      "cooldown_seconds": 30,
+      "mode": "observed",
+      "observed_at": "2026-01-01T00:00:00Z",
+      "quota": {
+        "requests_limit": 60,
+        "requests_remaining": 0,
+        "requests_reset_seconds": 30,
+        "tokens_limit": null,
+        "tokens_remaining": null,
+        "tokens_reset_seconds": null
+      },
+      "status_class": "rate_limited",
+      "upstream": "oauth"
+    }
+  ],
+  "observed_at": "2026-01-01T00:00:00Z",
+  "observed_truncated": false,
+  "reiki_version": "0.15.1",
+  "requestlog_export_dropped_total": 0,
+  "sessions": {
+    "active_sessions": 3,
+    "streams": [
+      {
+        "active_sessions": 2,
+        "stream": "client-a"
+      }
+    ],
+    "streams_truncated": false,
+    "window_seconds": 300
+  },
+  "streams": {
+    "dynamic_streams": 1,
+    "static_streams": 2
+  },
+  "upstreams": [
+    {
+      "capacity_group": "team-a",
+      "cooling_combinations": 1,
+      "cooling_keys": 1,
+      "disabled_keys": 0,
+      "healthy_keys": 1,
+      "keys": [
+        {
+          "cooldown_seconds": null,
+          "name": "zen-a",
+          "state": "available"
+        },
+        {
+          "cooldown_class": "quota_exhausted",
+          "cooldown_seconds": 300,
+          "name": "zen-b",
+          "quota_reset_at": "2026-01-02T00:00:00Z",
+          "state": "cooling"
+        }
+      ],
+      "keys_truncated": false,
+      "last_status_class": "4xx",
+      "limited_1h": 3,
+      "name": "zen",
+      "request_buckets": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        10,
+        20,
+        90
+      ],
+      "request_minutes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5,
+        15
+      ],
+      "requests_1h": 120,
+      "soonest_cooldown_seconds": 300,
+      "token_buckets": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        500,
+        1000,
+        3000
+      ],
+      "token_minutes": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        200,
+        800
+      ],
+      "tokens_1h": 4500
+    }
+  ],
+  "upstreams_truncated": false
+}

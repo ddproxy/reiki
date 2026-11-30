@@ -340,6 +340,7 @@ mod tests {
     const FULL_DOC: &str = r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "host" : {
       "cores" : 8,
@@ -379,11 +380,13 @@ mod tests {
          "cooling_keys" : 1,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : "4xx",
          "name" : "zen",
          "soonest_cooldown_seconds" : 42
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#;
 
@@ -391,6 +394,7 @@ mod tests {
     const BARE_DOC: &str = r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "2026-11-13T09:30:00Z",
@@ -401,11 +405,13 @@ mod tests {
          "cooling_keys" : 1,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : "4xx",
          "name" : "zen",
          "soonest_cooldown_seconds" : 42
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#;
 
@@ -413,6 +419,7 @@ mod tests {
     const USAGE_DOC: &str = r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "2026-11-13T09:30:00Z",
@@ -423,6 +430,7 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : "2xx",
          "limited_1h" : 3,
          "name" : "zen",
@@ -482,7 +490,8 @@ mod tests {
          ],
          "tokens_1h" : 0
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#;
 
@@ -490,6 +499,7 @@ mod tests {
     const LABELLED_DOC: &str = r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "2026-11-13T09:30:00Z",
@@ -499,6 +509,7 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 1,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 1,
          "keys" : [
             {
@@ -523,7 +534,8 @@ mod tests {
          "name" : "zen",
          "soonest_cooldown_seconds" : 300
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#;
 
@@ -536,6 +548,7 @@ mod tests {
         let with = r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {
       "rate_limited" : 2,
       "transient" : 1
@@ -543,7 +556,8 @@ mod tests {
    "instance" : "peer-a",
    "observed_at" : "t",
    "reiki_version" : "0.10.3",
-   "upstreams" : []
+   "upstreams" : [],
+   "upstreams_truncated" : false
 }
 "#;
         let health = Health::from_json(with).unwrap();
@@ -630,6 +644,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -640,6 +655,7 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : null,
          "limited_1h" : 18446744073709551615,
          "name" : "zen",
@@ -702,7 +718,8 @@ mod tests {
          ],
          "tokens_1h" : 0
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -720,6 +737,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -730,6 +748,7 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : null,
          "limited_1h" : 1.9,
          "name" : "zen",
@@ -789,7 +808,8 @@ mod tests {
          ],
          "tokens_1h" : 0
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -807,6 +827,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -816,6 +837,7 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 0,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 1,
          "last_status_class" : null,
          "limited_1h" : {},
@@ -863,7 +885,8 @@ mod tests {
          ],
          "tokens_1h" : 0
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -880,6 +903,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -890,6 +914,7 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : null,
          "limited_1h" : 0,
          "name" : "zen",
@@ -950,7 +975,8 @@ mod tests {
          ],
          "tokens_1h" : 18446744073709551615
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -967,6 +993,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -977,6 +1004,7 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : null,
          "limited_1h" : 0,
          "name" : "zen",
@@ -1036,7 +1064,8 @@ mod tests {
          ],
          "tokens_1h" : -5
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -1052,6 +1081,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -1062,6 +1092,7 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : null,
          "limited_1h" : 0,
          "name" : "zen",
@@ -1108,7 +1139,8 @@ mod tests {
          ],
          "tokens_1h" : "many"
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -1127,6 +1159,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -1137,6 +1170,7 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : null,
          "limited_1h" : 0,
          "name" : "zen",
@@ -1198,7 +1232,8 @@ mod tests {
          ],
          "tokens_1h" : 0
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -1219,6 +1254,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -1228,6 +1264,7 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 0,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 1,
          "last_status_class" : null,
          "limited_1h" : 0,
@@ -1268,7 +1305,8 @@ mod tests {
          },
          "tokens_1h" : 0
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
         )
@@ -1298,7 +1336,8 @@ mod tests {
       "cooling_keys" : 0,
       "disabled_keys" : 0,
       "healthy_keys" : 1,
-      "last_status_class" : null,
+      "keys_truncated" : false,
+         "last_status_class" : null,
       "limited_1h" : 1,
       "name" : "zen",
       "request_buckets" : [
@@ -1397,10 +1436,14 @@ mod tests {
     fn nullable_fields_accept_explicit_null() {
         let health = Health::from_json(
             r#"{"instance":"peer-a","reiki_version":"0.10.3","observed_at":"t",
-                "age_seconds":0,"observed":[],"failures":{},"upstreams":[
+                "age_seconds":0,"observed":[],
+   "observed_truncated" : false,"failures":{},"upstreams":[
                 {"name":"zen","healthy_keys":0,"cooling_keys":0,"disabled_keys":0,
+                "keys_truncated": false,
                  "cooling_combinations":0,"soonest_cooldown_seconds":null,
-                 "last_status_class":null}]}"#,
+                 "last_status_class":null}],
+   "upstreams_truncated" : false
+}"#,
         )
         .expect("null is a value, not an absent field");
         let upstream = &health.upstreams[0];
@@ -1432,12 +1475,19 @@ mod tests {
         let docs = [
             r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,
                  "observed" : [],
-                 "failures":{},"upstreams":[],"future_field":42,"gateway":{"requests":1,"tokens":2,"store_errors":3,"extra":4}}"#,
+   "observed_truncated" : false,
+                 "failures":{},"upstreams":[],"future_field":42,"gateway":{"requests":1,"tokens":2,"store_errors":3,"extra":4},
+   "upstreams_truncated" : false
+}"#,
             r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,
                  "observed" : [],
+   "observed_truncated" : false,
                  "failures":{},"upstreams":[{"name":"zen","healthy_keys":0,"cooling_keys":0,
                  "disabled_keys":0,"cooling_combinations":0,"soonest_cooldown_seconds":null,
-                 "last_status_class":"7xx","extra":true}]}"#,
+                 "keys_truncated": false,
+                 "last_status_class":"7xx","extra":true}],
+   "upstreams_truncated" : false
+}"#,
         ];
         for doc in docs {
             let health = Health::from_json(doc).expect(doc);
@@ -1449,24 +1499,48 @@ mod tests {
     fn required_fields_are_enforced() {
         let docs = [
             // Missing top-level figures.
-            r#"{"instance":"p","observed_at":"t","age_seconds":0,"observed":[],"failures":{},"upstreams":[]}"#,
-            r#"{"instance":"p","reiki_version":"0","observed_at":"t","failures":{},"upstreams":[]}"#,
-            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],"upstreams":[]}"#,
+            r#"{"instance":"p","observed_at":"t","age_seconds":0,"observed":[],
+   "observed_truncated" : false,"failures":{},"upstreams":[],
+   "upstreams_truncated" : false
+}"#,
+            r#"{"instance":"p","reiki_version":"0","observed_at":"t","failures":{},"upstreams":[],
+   "upstreams_truncated" : false
+}"#,
+            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],
+   "observed_truncated" : false,"upstreams":[],
+   "upstreams_truncated" : false
+}"#,
             // Missing upstream figures, including the required nullable pair.
-            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],"failures":{},
+            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],
+   "observed_truncated" : false,"failures":{},
                  "upstreams":[{"name":"zen","healthy_keys":0,"cooling_keys":0,"disabled_keys":0,
-                 "soonest_cooldown_seconds":null,"last_status_class":null}]}"#,
-            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],"failures":{},
+                 "keys_truncated": false,
+                 "soonest_cooldown_seconds":null,"last_status_class":null}],
+   "upstreams_truncated" : false
+}"#,
+            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],
+   "observed_truncated" : false,"failures":{},
                  "upstreams":[{"name":"zen","healthy_keys":0,"cooling_keys":0,"disabled_keys":0,
-                 "cooling_combinations":0,"last_status_class":null}]}"#,
-            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],"failures":{},
+                 "keys_truncated": false,
+                 "cooling_combinations":0,"last_status_class":null}],
+   "upstreams_truncated" : false
+}"#,
+            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],
+   "observed_truncated" : false,"failures":{},
                  "upstreams":[{"name":"zen","healthy_keys":0,"cooling_keys":0,"disabled_keys":0,
-                 "cooling_combinations":0,"soonest_cooldown_seconds":null}]}"#,
+                 "keys_truncated": false,
+                 "cooling_combinations":0,"soonest_cooldown_seconds":null}],
+   "upstreams_truncated" : false
+}"#,
             // A labelled key must carry its nullable cooldown too.
-            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],"failures":{},
+            r#"{"instance":"p","reiki_version":"0","observed_at":"t","age_seconds":0,"observed":[],
+   "observed_truncated" : false,"failures":{},
                  "upstreams":[{"name":"zen","healthy_keys":0,"cooling_keys":1,"disabled_keys":0,
+                 "keys_truncated": false,
                  "cooling_combinations":0,"soonest_cooldown_seconds":null,"last_status_class":null,
-                 "keys":[{"name":"k","state":"cooling"}]}]}"#,
+                 "keys":[{"name":"k","state":"cooling"}]}],
+   "upstreams_truncated" : false
+}"#,
         ];
         for doc in docs {
             assert!(Health::from_json(doc).is_err(), "{doc}");
@@ -1482,10 +1556,12 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : 1,
    "reiki_version" : "0.10.3",
-   "upstreams" : []
+   "upstreams" : [],
+   "upstreams_truncated" : false
 }
 "#,
         ] {
@@ -1505,6 +1581,7 @@ mod tests {
                 "key",
                 r#"{"observed_at":"2026-11-13T09:30:05Z","age_seconds":0,
                     "upstream":{"name":"zen","healthy_keys":0,"cooling_keys":2,"disabled_keys":0,
+                    "keys_truncated": false,
                     "cooling_combinations":2,
                     "soonest_cooldown_seconds":300,"last_status_class":"4xx",
                     "keys":[{"name":"a","state":"cooling","cooldown_seconds":300,
@@ -1542,7 +1619,8 @@ mod tests {
       "cooling_keys" : 0,
       "disabled_keys" : 0,
       "healthy_keys" : 1,
-      "last_status_class" : "2xx",
+      "keys_truncated" : false,
+         "last_status_class" : "2xx",
       "name" : "gone",
       "soonest_cooldown_seconds" : null
    }
@@ -1565,6 +1643,7 @@ mod tests {
                 "key",
                 r#"{"observed_at":"t","age_seconds":0,"upstream":{
                     "name":"zen","healthy_keys":1,"cooling_keys":0,"disabled_keys":0,
+                    "keys_truncated": false,
                     "cooling_combinations":0,"soonest_cooldown_seconds":null,
                     "last_status_class":null}}"#,
                 now,
@@ -1600,6 +1679,7 @@ mod tests {
                 r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "2026-11-13T09:31:00Z",
@@ -1610,11 +1690,13 @@ mod tests {
          "cooling_keys" : 0,
          "disabled_keys" : 1,
          "healthy_keys" : 0,
+         "keys_truncated" : false,
          "last_status_class" : "5xx",
          "name" : "spare",
          "soonest_cooldown_seconds" : null
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
                 now + Duration::from_secs(1),
@@ -1664,6 +1746,7 @@ mod tests {
                 r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -1674,6 +1757,7 @@ mod tests {
          "cooling_keys" : 1,
          "disabled_keys" : 0,
          "healthy_keys" : 1,
+         "keys_truncated" : false,
          "last_status_class" : "4xx",
          "name" : "zen",
          "soonest_cooldown_seconds" : 42
@@ -1682,12 +1766,14 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 0,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 2,
          "last_status_class" : null,
          "name" : "open",
          "soonest_cooldown_seconds" : null
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
             )
@@ -1700,6 +1786,7 @@ mod tests {
                 r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-b",
    "observed_at" : "t",
@@ -1710,6 +1797,7 @@ mod tests {
          "cooling_keys" : 2,
          "disabled_keys" : 1,
          "healthy_keys" : 0,
+         "keys_truncated" : false,
          "last_status_class" : "4xx",
          "name" : "zen",
          "soonest_cooldown_seconds" : 300
@@ -1718,12 +1806,14 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 0,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 3,
          "last_status_class" : "2xx",
          "name" : "gem",
          "soonest_cooldown_seconds" : null
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
             )
@@ -1759,12 +1849,14 @@ mod tests {
     const GATEWAY_DOC: &str = r#"{
     "age_seconds" : 0,
     "observed" : [],
+    "observed_truncated" : false,
     "failures" : {},
     "instance" : "peer-a",
     "observed_at" : "2026-11-13T09:30:00Z",
     "reiki_version" : "0.10.3",
     "gateway" : {"requests": 10, "tokens": 200, "store_errors": 1},
-    "upstreams" : []
+    "upstreams" : [],
+    "upstreams_truncated" : false
 }
 "#;
 
@@ -1854,6 +1946,7 @@ mod tests {
         let doc = r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "peer-a",
    "observed_at" : "t",
@@ -1863,6 +1956,7 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 1,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 0,
          "keys" : [
             {
@@ -1875,7 +1969,8 @@ mod tests {
          "name" : "zen",
          "soonest_cooldown_seconds" : 90
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#;
         fleet.apply_snapshot("peer-a", Health::from_json(doc).unwrap(), t0);
@@ -1904,7 +1999,8 @@ mod tests {
             format!(
                 r#"{{"instance":"p","reiki_version":{value},"observed_at":"t","age_seconds":0,
                     "observed" : [],
-                    "failures":{{}},"upstreams":[]}}"#
+   "observed_truncated" : false,
+                    "failures":{{}},"upstreams":[],"upstreams_truncated":false}}"#
             )
         };
         let long = format!("\"{}\"", "9".repeat(40));

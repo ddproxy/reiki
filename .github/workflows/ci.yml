@@ -49,3 +49,7 @@ jobs:
         run: |
           git fetch --no-tags origin main || true
           python3 scripts/openapi-diff.py --current tests/golden/openapi.json --base-ref origin/main --base-path tests/golden/openapi.json
+      - name: provider-health openapi-diff (warning)
+        continue-on-error: true
+        run: |
+          python3 scripts/openapi-diff.py --current docs/provider-health.openapi.json --base-ref origin/main --base-path docs/provider-health.openapi.json

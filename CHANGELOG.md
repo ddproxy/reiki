@@ -11,6 +11,8 @@
 - `[upstream.NAME] classification_preset` selects the optional `zen-free` or `openrouter-free` phrase bundle.
 - `reiki check` prints a `state:` line for the state-directory writability probe.
 - `[tunnel] stop_drain_timeout_secs` (default 5, 0 to 60) bounds the cut of active tunnels at stop; a stop finishes within `[service] shutdown_timeout_secs` plus that bound.
+- Provider health OpenAPI carries response examples; golden example documents are generated from them and covered by a contract test.
+- Full-surface OpenAPI golden and `scripts/openapi-diff.py` report removed, renamed, retyped, newly required and constraint-changed fields; CI reports provider-health schema diffs on pull requests.
 
 ### Changed
 
@@ -33,6 +35,8 @@
 - **Breaking:** `/v1/failures` is now an envelope (`failures`, `failures_total`, `failures_truncated`) instead of a bare array, and other list routes keep one named array plus `<name>_total`/`<name>_truncated`.
 - **Breaking:** the `metrics` plugin's admin usage route moved from `/v1/usage` to `/v1/usage/streams`; the client listener's self-service `/v1/usage` is unchanged.
 - **Breaking:** published peer health arrays are bounded at 64 upstreams, 256 keys per upstream, 256 observed entries, 4 host disks and 256 session streams. Each array has a matching `*_truncated` flag and an OpenAPI `maxItems`; readers must use field presence rather than assuming unbounded arrays.
+- **Breaking:** `reiki-health` requires `upstreams_truncated`, `observed_truncated` and `keys_truncated` in health documents.
+- **Breaking:** provider health schema requires `name`, `state` and `cooldown_seconds` on labelled key entries.
 - Update dashboards, scripts and fleet consumers for renamed wire fields, error envelopes and the admin usage route.
 - **Breaking:** free-tier quota wording is no longer built in; select a classification preset or list the phrases.
 

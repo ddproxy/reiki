@@ -1193,7 +1193,7 @@ mod tests {
     fn upstream(name: &str, healthy: u32, cooling: u32, disabled: u32) -> String {
         format!(
             r#"{{"name":"{name}","healthy_keys":{healthy},"cooling_keys":{cooling},"disabled_keys":{disabled},
-                "cooling_combinations":0,"soonest_cooldown_seconds":null,"last_status_class":null}}"#
+                "cooling_combinations":0,"soonest_cooldown_seconds":null,"last_status_class":null,"keys_truncated":false}}"#
         )
     }
 
@@ -1205,15 +1205,15 @@ mod tests {
                 "request_buckets":{buckets},"tokens_1h":0,
                 "token_buckets":[0,0,0,0,0,0,0,0,0,0,0,0],
                 "request_minutes":[0,0,0,0,0,0,0,0,0,0],
-                "token_minutes":[0,0,0,0,0,0,0,0,0,0]}}"#
+                "token_minutes":[0,0,0,0,0,0,0,0,0,0],"keys_truncated":false}}"#
         )
     }
 
     fn doc(upstreams: &str) -> String {
         format!(
             r#"{{"instance":"x","reiki_version":"0.10.3","observed_at":"t","age_seconds":0,
-                "observed" : [],
-                "failures":{{}},"upstreams":[{upstreams}]}}"#
+                "observed":[],"observed_truncated":false,
+                "failures":{{}},"upstreams":[{upstreams}],"upstreams_truncated":false}}"#
         )
     }
 
@@ -1326,6 +1326,7 @@ mod tests {
    "cooling_combinations" : 0,
    "cooling_keys" : 1,
    "disabled_keys" : 0,
+   "keys_truncated" : false,
    "healthy_keys" : 1,
    "keys" : [
       {
@@ -1349,6 +1350,7 @@ mod tests {
    "cooling_combinations" : 0,
    "cooling_keys" : 2,
    "disabled_keys" : 0,
+   "keys_truncated" : false,
    "healthy_keys" : 0,
    "keys" : [
       {
@@ -1408,7 +1410,10 @@ mod tests {
             "status_class":"rate_limited","observed_at":"t","cooldown_seconds":20,
             "cooldown_class":"rate_limited","quota":{"requests_limit":100,"requests_remaining":0,
             "requests_reset_seconds":30,"tokens_limit":null,"tokens_remaining":null,
-            "tokens_reset_seconds":null}}],"failures":{},"upstreams":[]}"#;
+            "tokens_reset_seconds":null}}],
+   "observed_truncated" : false,"failures":{},"upstreams":[],
+   "upstreams_truncated" : false
+}"#;
         add(&mut f, "peer-a", doc, t0);
         let m = Matrix::build(&f, &names(&["peer-a"]), t0);
         assert_eq!(m.columns.len(), 1);
@@ -1555,6 +1560,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "host" : {
       "cores" : 8,
@@ -1580,7 +1586,8 @@ mod tests {
    "sessions" : {
       "active_sessions" : 3
    },
-   "upstreams" : []
+   "upstreams" : [],
+   "upstreams_truncated" : false
 }
 "#,
             t0,
@@ -1591,6 +1598,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "host" : "not an object",
    "instance" : "x",
@@ -1599,7 +1607,8 @@ mod tests {
    "sessions" : {
       "active_sessions" : "three"
    },
-   "upstreams" : []
+   "upstreams" : [],
+   "upstreams_truncated" : false
 }
 "#,
             t0,
@@ -1610,6 +1619,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "host" : {
       "disks" : [
@@ -1635,7 +1645,8 @@ mod tests {
    "sessions" : {
       "active_sessions" : 1e+30
    },
-   "upstreams" : []
+   "upstreams" : [],
+   "upstreams_truncated" : false
 }
 "#,
             t0,
@@ -1789,6 +1800,7 @@ mod tests {
             "peer-a",
             &doc(
                 r#"{"name":"zen","healthy_keys":1,"cooling_keys":0,"disabled_keys":0,
+                "keys_truncated": false,
                     "soonest_cooldown_seconds":null,"last_status_class":null,
                     "cooling_combinations":2}"#,
             ),
@@ -1799,6 +1811,7 @@ mod tests {
             "peer-b",
             &doc(
                 r#"{"name":"gem","healthy_keys":1,"cooling_keys":0,"disabled_keys":0,
+                "keys_truncated": false,
                     "soonest_cooldown_seconds":null,"last_status_class":null,
                     "cooling_combinations":5}"#,
             ),
@@ -1809,6 +1822,7 @@ mod tests {
             "peer-c",
             &doc(
                 r#"{"name":"zen","healthy_keys":1,"cooling_keys":0,"disabled_keys":0,
+                "keys_truncated": false,
                     "soonest_cooldown_seconds":null,"last_status_class":null,
                     "cooling_combinations":9}"#,
             ),
@@ -1865,6 +1879,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "x",
    "observed_at" : "t",
@@ -1874,6 +1889,7 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 0,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 0,
          "keys" : [
             {
@@ -1893,7 +1909,8 @@ mod tests {
          "name" : "zen",
          "soonest_cooldown_seconds" : 18446744073709551615
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
             t0,
@@ -1905,6 +1922,7 @@ mod tests {
             r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "x",
    "observed_at" : "t",
@@ -1914,6 +1932,7 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 1,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 1,
          "last_status_class" : null,
          "name" : "zen",
@@ -1923,12 +1942,14 @@ mod tests {
          "cooling_combinations" : 0,
          "cooling_keys" : 5,
          "disabled_keys" : 0,
+         "keys_truncated" : false,
          "healthy_keys" : 0,
          "last_status_class" : null,
          "name" : "zen",
          "soonest_cooldown_seconds" : 7
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#,
             t0,
@@ -2117,6 +2138,7 @@ mod tests {
     ) -> String {
         format!(
             r#"{{"name":"{name}","healthy_keys":{healthy},"cooling_keys":{cooling},"disabled_keys":0,
+            "keys_truncated": false,
                 "cooling_combinations":0,"soonest_cooldown_seconds":null,"last_status_class":null,
                 "requests_1h":{requests},"limited_1h":{limited},"tokens_1h":{tokens},
                 "request_buckets":[1,1,1,1,1,1,1,1,1,1,1,1],

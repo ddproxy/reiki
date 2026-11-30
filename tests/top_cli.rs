@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 const DOC: &str = r#"{
    "age_seconds" : 0,
    "observed" : [],
+   "observed_truncated" : false,
    "failures" : {},
    "instance" : "mock",
    "observed_at" : "t",
@@ -17,11 +18,13 @@ const DOC: &str = r#"{
          "cooling_keys" : 0,
          "disabled_keys" : 0,
          "healthy_keys" : 2,
+         "keys_truncated" : false,
          "last_status_class" : "2xx",
          "name" : "zen",
          "soonest_cooldown_seconds" : null
       }
-   ]
+   ],
+   "upstreams_truncated" : false
 }
 "#;
 

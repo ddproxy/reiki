@@ -48,7 +48,9 @@ fn upstream_schema() -> Value {
             "keys": {
                 "description": "Only with expose_key_labels; capped at 256 entries",
                 "type": "array", "maxItems": 256,
-                "items": {"type": "object", "additionalProperties": true, "properties": {
+                "items": {"type": "object", "additionalProperties": true,
+                "required": ["name", "state", "cooldown_seconds"],
+                "properties": {
                     "name": {"type": "string"},
                     "state": {"type": "string",
                         "description": "available, cooling, out_of_rotation; readers ignore unknown values"},
@@ -217,6 +219,108 @@ pub(crate) fn health_schema() -> Value {
     })
 }
 
+fn health_example_bare() -> Value {
+    json!({
+        "instance": "reiki",
+        "reiki_version": env!("CARGO_PKG_VERSION"),
+        "observed_at": "2026-01-01T00:00:00Z",
+        "age_seconds": 0,
+        "failures": {"rate_limited": 1},
+        "upstreams": [{
+            "name": "zen",
+            "healthy_keys": 2,
+            "cooling_keys": 1,
+            "disabled_keys": 0,
+            "cooling_combinations": 0,
+            "soonest_cooldown_seconds": 300,
+            "last_status_class": "4xx",
+            "keys_truncated": false
+        }],
+        "upstreams_truncated": false,
+        "observed": [],
+        "observed_truncated": false
+    })
+}
+
+fn health_example_full() -> Value {
+    json!({
+        "instance": "edge-a",
+        "reiki_version": env!("CARGO_PKG_VERSION"),
+        "observed_at": "2026-01-01T00:00:00Z",
+        "age_seconds": 0,
+        "failures": {"rate_limited": 1, "transient": 2},
+        "upstreams": [{
+            "name": "zen",
+            "healthy_keys": 1,
+            "cooling_keys": 1,
+            "disabled_keys": 0,
+            "cooling_combinations": 1,
+            "soonest_cooldown_seconds": 300,
+            "last_status_class": "4xx",
+            "keys_truncated": false,
+            "capacity_group": "team-a",
+            "keys": [
+                {"name": "zen-a", "state": "available", "cooldown_seconds": null},
+                {"name": "zen-b", "state": "cooling", "cooldown_seconds": 300,
+                 "cooldown_class": "quota_exhausted",
+                 "quota_reset_at": "2026-01-02T00:00:00Z"}
+            ],
+            "requests_1h": 120,
+            "limited_1h": 3,
+            "request_buckets": [0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 20, 90],
+            "tokens_1h": 4500,
+            "token_buckets": [0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 1000, 3000],
+            "request_minutes": [0, 0, 0, 0, 0, 0, 0, 0, 5, 15],
+            "token_minutes": [0, 0, 0, 0, 0, 0, 0, 0, 200, 800]
+        }],
+        "upstreams_truncated": false,
+        "observed": [{
+            "upstream": "oauth",
+            "account": "alpha",
+            "mode": "observed",
+            "status_class": "rate_limited",
+            "observed_at": "2026-01-01T00:00:00Z",
+            "cooldown_seconds": 30,
+            "cooldown_class": "rate_limited",
+            "quota": {
+                "requests_limit": 60,
+                "requests_remaining": 0,
+                "requests_reset_seconds": 30,
+                "tokens_limit": null,
+                "tokens_remaining": null,
+                "tokens_reset_seconds": null
+            }
+        }],
+        "observed_truncated": false,
+        "requestlog_export_dropped_total": 0,
+        "gateway": {"requests": 12, "tokens": 345, "store_errors": 0},
+        "streams": {"static_streams": 2, "dynamic_streams": 1},
+        "host": {
+            "load_average": [0.5, 0.4, 0.3],
+            "cores": 8,
+            "memory": {
+                "total_bytes": 16384,
+                "available_bytes": 8192,
+                "swap_total_bytes": 4096,
+                "swap_free_bytes": 4096
+            },
+            "disks": [{
+                "roles": ["config", "state"],
+                "total_bytes": 102400,
+                "available_bytes": 51200,
+                "used_percent": 50.0
+            }],
+            "disks_truncated": false
+        },
+        "sessions": {
+            "window_seconds": 300,
+            "active_sessions": 3,
+            "streams": [{"stream": "client-a", "active_sessions": 2}],
+            "streams_truncated": false
+        }
+    })
+}
+
 /// The provider-health contract as a standalone OpenAPI document.
 ///
 /// This is the machine-readable contract for `/v1/health` on the peer listener.
@@ -228,7 +332,19 @@ pub fn provider_health_openapi() -> Value {
             "summary": "Coarse key health per upstream, for peers",
             "security": [{"peerAuth": []}],
             "responses": {
-                "200": {"description": "OK", "content": {"application/json": {"schema": health_schema()}}},
+                "200": {"description": "OK", "content": {"application/json": {
+                    "schema": health_schema(),
+                    "examples": {
+                        "bare": {
+                            "summary": "Required fields only",
+                            "value": health_example_bare(),
+                        },
+                        "full": {
+                            "summary": "All optional fields present",
+                            "value": health_example_full(),
+                        }
+                    }
+                }}},
                 "401": {"description": "Missing or wrong peer token", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
                 "429": {"description": "Too many failed peer logins from this address", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}},
             },
@@ -344,6 +460,25 @@ mod tests {
         text.replace(env!("CARGO_PKG_VERSION"), "<version>")
     }
 
+    fn health_example_documents(value: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+        let examples =
+            value["paths"]["/v1/health"]["get"]["responses"]["200"]["content"]["application/json"]
+                ["examples"]
+                .as_object()
+                .expect("provider health schema has response examples");
+        let mut out: Vec<_> = examples
+            .iter()
+            .map(|(name, ex)| {
+                (
+                    name.clone(),
+                    ex.get("value").cloned().expect("example has a value"),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     #[test]
     fn provider_health_openapi_matches_contract_doc() {
         let value = provider_health_openapi();
@@ -357,5 +492,28 @@ mod tests {
         let expected = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
         assert_eq!(normalize(&actual), normalize(&expected));
+    }
+
+    #[test]
+    fn provider_health_example_documents_match_schema_examples() {
+        let value = provider_health_openapi();
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/provider-health");
+        let examples = health_example_documents(&value);
+        assert!(!examples.is_empty(), "at least one schema example");
+        if std::env::var_os("REIKI_BLESS_GOLDEN").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+        }
+        for (name, example) in examples {
+            let mut actual = serde_json::to_string_pretty(&example).unwrap();
+            actual.push('\n');
+            let path = dir.join(format!("{name}.json"));
+            if std::env::var_os("REIKI_BLESS_GOLDEN").is_some() {
+                std::fs::write(&path, &actual).unwrap();
+            }
+            let expected = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
+            assert_eq!(actual, expected, "golden example {name}");
+        }
     }
 }

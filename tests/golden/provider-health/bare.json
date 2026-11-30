@@ -1,0 +1,24 @@
+{
+  "age_seconds": 0,
+  "failures": {
+    "rate_limited": 1
+  },
+  "instance": "reiki",
+  "observed": [],
+  "observed_at": "2026-01-01T00:00:00Z",
+  "observed_truncated": false,
+  "reiki_version": "0.15.1",
+  "upstreams": [
+    {
+      "cooling_combinations": 0,
+      "cooling_keys": 1,
+      "disabled_keys": 0,
+      "healthy_keys": 2,
+      "keys_truncated": false,
+      "last_status_class": "4xx",
+      "name": "zen",
+      "soonest_cooldown_seconds": 300
+    }
+  ],
+  "upstreams_truncated": false
+}

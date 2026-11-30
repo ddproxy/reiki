@@ -940,6 +940,7 @@ mod tests {
                 "cooling_combinations": 0,
                 "soonest_cooldown_seconds": null,
                 "last_status_class": null,
+                "keys_truncated": false,
             }))
             .unwrap()
         };
@@ -1024,6 +1025,7 @@ mod tests {
                 "observed_at": "2026-11-13T10:00:00Z",
                 "age_seconds": 0,
                 "observed" : [],
+                "observed_truncated": false,
                 "failures": {},
                 "upstreams": [{
                     "name": "zen",
@@ -1033,7 +1035,9 @@ mod tests {
                     "cooling_combinations": 0,
                     "soonest_cooldown_seconds": null,
                     "last_status_class": null,
+                    "keys_truncated": false,
                 }],
+                "upstreams_truncated": false,
             })
         };
         serde_json::from_value::<HealthDoc>(base()).expect("the current document parses");
@@ -1118,7 +1122,7 @@ mod tests {
     fn key_events_need_the_current_shape() {
         let current = r#"{"observed_at":"2026-11-13T10:00:00Z","age_seconds":0,
             "upstream":{"name":"zen","healthy_keys":1,"cooling_keys":0,"disabled_keys":0,
-            "cooling_combinations":0,"soonest_cooldown_seconds":null,"last_status_class":null}}"#;
+            "cooling_combinations":0,"soonest_cooldown_seconds":null,"last_status_class":null,"keys_truncated":false}}"#;
         serde_json::from_str::<KeyEvent>(current).expect("the current key event parses");
         for old in [
             r#"{"observed_at":"t","upstream":{"name":"zen","healthy_keys":1,"cooling_keys":0,"disabled_keys":0,"cooling_combinations":0,"soonest_cooldown_seconds":null,"last_status_class":null}}"#,
@@ -1139,6 +1143,7 @@ mod tests {
             "observed_at": "2026-11-13T10:00:00Z",
             "age_seconds": 0,
             "observed" : [],
+            "observed_truncated": false,
             "failures": {},
             "upstreams": [{
                 "name": "zen",
@@ -1148,8 +1153,10 @@ mod tests {
                 "cooling_combinations": 0,
                 "soonest_cooldown_seconds": null,
                 "last_status_class": null,
+                "keys_truncated": false,
                 "capacity_group": group,
             }],
+            "upstreams_truncated": false,
         })
     }
 

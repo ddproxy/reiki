@@ -406,8 +406,8 @@ Each table turns on a compiled-in plugin. With `plugin-wasm`, a table setting `w
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | Set `false` to keep the table without running the plugin. |
-| `on_error` | `"pass_through"` or `"reject"` | plugin-specific | On plugin failure: continue without it, or stop with 503. Masking plugins and detectors in `block` mode reject by default. |
-| `dry_run` | bool | `false` where used | Validate settings without opening files, sockets or threads; `reiki check` adds `dry_run = true`. |
+| `on_error` | `"pass_through"` or `"reject"` | plugin-specific | On plugin failure: continue without it, or stop with 503. Masking plugins, detectors in `block` mode and Wasm plugins reject by default. |
+| `dry_run` | bool | `false` where used | Validate settings without running hooks; Wasm guest code is not executed and requests get a fixed refusal. `reiki check` adds `dry_run = true`. |
 | `streams` | array of strings | all streams | Run only for these streams; each name is a configured stream or `passthrough`. |
 
 | Plugin | Table | Page |

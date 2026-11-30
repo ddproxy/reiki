@@ -40,6 +40,7 @@ cat >"$adapter_wat" <<'WAT'
   (func (export "environ_get") (param i32 i32) (result i32) (i32.const 0))
   (func (export "environ_sizes_get") (param i32 i32) (result i32) (i32.const 0))
   (func (export "fd_write") (param i32 i32 i32 i32) (result i32) (i32.const 0))
+  (func (export "clock_time_get") (param i32 i64 i32) (result i32) (i32.const 0))
   (func (export "fd_close") (param i32) (result i32) (i32.const 76))
   (func (export "fd_fdstat_get") (param i32 i32) (result i32) (i32.const 76))
   (func (export "fd_prestat_get") (param i32 i32) (result i32) (i32.const 8))

@@ -1,4 +1,4 @@
-details = ["rule.model-redacted"]
+details = ["model-redacted"]
 
 [plugin]
 name = "body-edit"
@@ -13,13 +13,18 @@ finding-detail = "vocab"
 
 [literals]
 redacted-model = "redacted"
+lookup = "lookup"
+long-model = "0123456789012345678901234567890123456789012345678901234567890123"
 
 [log-templates]
-edited = "wasm edited {0} bytes"
+edited = "wasm edited the request body"
 
 [reject-templates.bad-model]
 status = 422
 message = "model not allowed by wasm plugin"
+
+[finding-kinds]
+edit = "wasm.edit"
 
 [limits]
 memory_mib = 16

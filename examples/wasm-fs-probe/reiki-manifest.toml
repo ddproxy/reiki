@@ -12,7 +12,7 @@ hooks = ["on-request"]
 
 [log-templates]
 
-[reject-templates.fs-capability-leak]
+[reject-templates.fs-leak]
 status = 403
 message = "WASI filesystem access is not available"
 

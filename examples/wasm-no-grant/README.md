@@ -1,7 +1,10 @@
 # no-grant reference plugin
 
 A minimal Phase 1 Wasm plugin that requests no gated capabilities. It imports
-the default-allowed interfaces and passes every request.
+the default-allowed interfaces and passes every request. Its config `mode`
+selects conformance behaviours (traps, fuel, memory, stack, deadline, findings,
+reject and skip); guest failures carry no text, so the host supplies fixed
+messages and manifest ids.
 
 ## Build
 

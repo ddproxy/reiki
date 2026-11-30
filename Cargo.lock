@@ -3762,3 +3762,7 @@ dependencies = [
  "cc",
  "pkg-config",
 ]
+
+[[patch.unused]]
+name = "fw-tui"
+version = "0.0.0"

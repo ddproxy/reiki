@@ -27,6 +27,9 @@ pub struct Manifest {
     pub log_templates: BTreeMap<String, String>,
     #[serde(default, rename = "reject-templates")]
     pub reject_templates: BTreeMap<String, RejectTemplate>,
+    /// Labels a guest may select by id for a finding kind.
+    #[serde(default, rename = "finding-kinds")]
+    pub finding_kinds: BTreeMap<String, String>,
     #[serde(default)]
     pub limits: ManifestLimits,
 }
@@ -100,6 +103,20 @@ fn default_wall_budget_ms() -> u64 {
 }
 fn default_max_body_kib() -> u64 {
     1024
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_TEMPLATE_ID_BYTES
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+}
+
+fn valid_label(label: &str) -> bool {
+    label
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '*' | '/' | '-'))
 }
 
 impl Default for ManifestLimits {
@@ -234,6 +251,14 @@ impl Manifest {
                     "reject template `{id}` has status {}; allowed: 400,403,413,422,451",
                     tpl.status
                 ));
+            }
+        }
+        if self.finding_kinds.len() > 64 {
+            return Err("finding-kind table has more than 64 entries".to_owned());
+        }
+        for (id, kind) in &self.finding_kinds {
+            if !valid_id(id) || kind.is_empty() || kind.len() > 64 || !valid_label(kind) {
+                return Err(format!("invalid finding-kind `{id}`"));
             }
         }
         if self.limits.memory_mib == 0
@@ -467,6 +492,25 @@ message = "no"
         );
         let err = Manifest::parse(&toml).unwrap_err();
         assert!(err.contains("reject template id"), "{err}");
+    }
+
+    #[test]
+    fn guest_message_tables_are_bounded_at_manifest_load() {
+        let base = r#"
+[plugin]
+name = "t"
+version = "0.1.0"
+wit-world = "reiki:plugin/plugin@1.0.0"
+"#;
+        let bad_label = format!(
+            "{base}\n[finding-kinds]\nk = \"{}\"\n",
+            "body text".to_owned()
+        );
+        assert!(
+            Manifest::parse(&bad_label)
+                .unwrap_err()
+                .contains("invalid finding-kind")
+        );
     }
 
     #[test]

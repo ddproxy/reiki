@@ -41,6 +41,14 @@ fn spin_forever() -> ! {
     }
 }
 
+fn exhaust_stack(n: u32) -> u32 {
+    if n == 0 {
+        0
+    } else {
+        std::hint::black_box(exhaust_stack(n - 1) + 1)
+    }
+}
+
 fn exhaust_memory() {
     let mut pages: Vec<Vec<u8>> = Vec::new();
     loop {
@@ -52,17 +60,19 @@ fn exhaust_memory() {
 }
 
 impl Guest for NoGrant {
-    fn init(config: Vec<u8>) -> Result<(), String> {
+    fn init(config: Vec<u8>) -> Result<(), Vec<u8>> {
         let mode = config_mode(&config);
         MODE.with(|m| *m.borrow_mut() = mode.clone());
         match mode.as_str() {
-            "init-trap" => Err("init refused by fixture".to_owned()),
+            "init-trap" => Err(Vec::new()),
             "init-fuel" => spin_forever(),
             _ => Ok(()),
         }
     }
 
-    fn on_request(req: &Request) -> Result<(types::Verdict, Option<types::RequestEdit>), String> {
+    fn on_request(
+        req: &Request,
+    ) -> Result<(types::Verdict, Option<types::RequestEdit>), Vec<u8>> {
         let mode = MODE.with(|m| m.borrow().clone());
         let _ = req.stream_name();
 
@@ -70,6 +80,9 @@ impl Guest for NoGrant {
             "trap" => unreachable!("fixture trap"),
             "fuel" => spin_forever(),
             "memory" => exhaust_memory(),
+            "stack" => {
+                std::hint::black_box(exhaust_stack(u32::MAX));
+            }
             "deadline" => {
                 // request-state is default-allowed and checks the host deadline on every call.
                 for _ in 0..20_000 {
@@ -78,12 +91,12 @@ impl Guest for NoGrant {
             }
             "findings" => {
                 reiki::plugin::finding::report(&types::Finding {
-                    kind: "wasm.rule".to_owned(),
+                    kind: "rule".to_owned(),
                     detail: None,
                     count: 2,
                     blocked: false,
                 });
-                reiki::plugin::log::log(2, "hit", &[7]);
+                reiki::plugin::log::log(2, "hit");
                 let _ = reiki::plugin::reject::has("blocked");
             }
             "reject" => {
@@ -94,10 +107,7 @@ impl Guest for NoGrant {
                 ));
             }
             "skip-control" => {
-                return Ok((
-                    types::Verdict::Skip("line\nbreak\u{7}reason".to_owned()),
-                    None,
-                ));
+                return Ok((types::Verdict::Skip, None));
             }
             _ => {}
         }

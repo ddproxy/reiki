@@ -105,7 +105,7 @@ Key values and stream tokens are not logged. The service log records no request 
 
 ## Plugins
 
-Plugins are compiled into the binary and run inside the Reiki process, so a plugin is as trusted as Reiki. A plugin sees request headers (including the client token) and bodies but never an upstream key, which is attached after hooks run. Only compile in plugins you have read. Hooks, ordering and panic handling are in [plugins](plugins.md#what-a-plugin-can-see-and-do) and [plugin authoring](plugin-authoring.md). Runtime Wasm plugins are sandboxed by component isolation, fuel, memory and deadline budgets; capabilities, pinning and limits are in [plugin authoring](plugin-authoring.md#runtime-wasm-plugins) and must be treated as security-sensitive.
+Plugins are compiled into the binary and run inside the Reiki process, so a plugin is as trusted as Reiki. A plugin sees request headers (including the client token) and bodies but never an upstream key, which is attached after hooks run. Only compile in plugins you have read. Hooks, ordering and panic handling are in [plugins](plugins.md#what-a-plugin-can-see-and-do) and [plugin authoring](plugin-authoring.md). Runtime Wasm plugins are sandboxed by component isolation, fuel, memory and deadline budgets; capabilities, pinning and limits are in [plugin authoring](plugin-authoring.md#runtime-wasm-plugins) and must be treated as security-sensitive. Component paths are canonicalized and must be regular files under 32 MiB; world-writable files and unsticky world-writable parents are refused. Guest text never becomes a client-facing reason: findings, logs, rejects and edits resolve through manifest-declared ids, and failures fail closed unless the operator explicitly opts into pass-through.
 
 ## Hardening
 

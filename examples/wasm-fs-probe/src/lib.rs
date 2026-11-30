@@ -36,17 +36,19 @@ fn hard_link_failed() -> bool {
 }
 
 impl Guest for FsProbe {
-    fn init(_config: Vec<u8>) -> Result<(), String> {
+    fn init(_config: Vec<u8>) -> Result<(), Vec<u8>> {
         Ok(())
     }
 
-    fn on_request(_req: &Request) -> Result<(types::Verdict, Option<types::RequestEdit>), String> {
+    fn on_request(
+        _req: &Request,
+    ) -> Result<(types::Verdict, Option<types::RequestEdit>), Vec<u8>> {
         let all_refused = open_failed() && truncate_failed() && rename_failed() && hard_link_failed();
         if all_refused {
             Ok((types::Verdict::Pass, None))
         } else {
             Ok((
-                types::Verdict::Reject((403, "fs-capability-leak".to_owned())),
+                types::Verdict::Reject((403, "fs-leak".to_owned())),
                 None,
             ))
         }

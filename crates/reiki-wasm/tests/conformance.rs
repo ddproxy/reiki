@@ -64,6 +64,10 @@ fn set_string(table: &mut toml::Table, key: &str, value: &str) {
     table.insert(key.to_owned(), toml::Value::String(value.to_owned()));
 }
 
+fn set_bool(table: &mut toml::Table, key: &str, value: bool) {
+    table.insert(key.to_owned(), toml::Value::Boolean(value));
+}
+
 fn set_tool_allowlist(table: &mut toml::Table, tools: &[&str]) {
     table.insert(
         "tool_allowlist".to_owned(),
@@ -320,15 +324,15 @@ fn no_grant_component_loads_and_runs_default_hooks() {
 }
 
 #[test]
-fn skip_and_reject_use_manifest_templates_and_sanitised_text() {
+fn skip_and_reject_use_manifest_templates_and_fixed_text() {
     let engine = engine();
     let table = base_table("no-grant", NO_GRANT, "skip-control");
     let plugin = load(&engine, NO_GRANT, &table).unwrap();
     match invoke(&plugin, "/x", b"{}").result {
         Err(PluginError::Skip(reason)) => {
-            assert_eq!(reason, "linebreakreason");
+            assert_eq!(reason, "skipped");
         }
-        other => panic!("expected sanitized skip, got {other:?}"),
+        other => panic!("expected fixed skip, got {other:?}"),
     }
 
     let table = base_table("no-grant", NO_GRANT, "reject");
@@ -403,10 +407,7 @@ fn body_read_edit_and_vocab_findings_work_end_to_end() {
     assert_eq!(edited["messages"], serde_json::json!([]));
     assert_eq!(out.findings.len(), 1);
     assert_eq!(out.findings[0].kind, "wasm.edit");
-    assert_eq!(
-        out.findings[0].detail.as_deref(),
-        Some("rule.model-redacted")
-    );
+    assert_eq!(out.findings[0].detail.as_deref(), Some("model-redacted"));
 
     // A gated import with no matching grant fails at load; capabilities come from imports.
     let ungranted = base_table("body-edit", BODY_EDIT, "");
@@ -535,39 +536,47 @@ fn init_is_bounded_by_the_wall_budget() {
     // The 1 ms budget is enforced either by the epoch interrupt or, when a
     // host call polls first, by the explicit deadline check.
     assert!(
-        err.contains("init no-grant: deadline exceeded")
+        err.contains("init no-grant: wasm plugin exceeded deadline")
             || err.contains("instantiate no-grant: wasm trap: interrupt"),
         "{err}"
     );
 }
 
 #[test]
-fn trap_matrix_covers_init_and_request_by_role() {
+fn trap_matrix_covers_init_and_request_by_error_mode() {
     let engine = engine();
-    let mut init = base_table("no-grant", NO_GRANT, "init-trap");
-    set_string(&mut init, "on_error", "reject");
+    let init = base_table("no-grant", NO_GRANT, "init-trap");
     let err = load(&engine, NO_GRANT, &init)
         .err()
         .expect("expected load error");
-    assert!(err.contains("init refused by fixture"), "{err}");
+    assert!(err.contains("init no-grant failed"), "{err}");
 
-    let mut reject_on_trap = base_table("no-grant", NO_GRANT, "trap");
-    set_string(&mut reject_on_trap, "role", "security");
-    set_string(&mut reject_on_trap, "on_error", "reject");
-    let plugin = load(&engine, NO_GRANT, &reject_on_trap).unwrap();
+    let default = base_table("no-grant", NO_GRANT, "trap");
+    let plugin = load(&engine, NO_GRANT, &default).unwrap();
     match invoke(&plugin, "/x", b"{}").result {
         Err(PluginError::Reject(status, message)) => {
             assert_eq!(status.as_u16(), 503);
             assert_eq!(message, "wasm plugin trapped");
         }
-        other => panic!("expected fail-closed trap, got {other:?}"),
+        other => panic!("expected fail-closed trap by default, got {other:?}"),
     }
 
-    let skip_on_trap = base_table("no-grant", NO_GRANT, "trap");
-    let plugin = load(&engine, NO_GRANT, &skip_on_trap).unwrap();
+    let mut explicit = base_table("no-grant", NO_GRANT, "trap");
+    set_string(&mut explicit, "on_error", "pass_through");
+    let plugin = load(&engine, NO_GRANT, &explicit).unwrap();
     match invoke(&plugin, "/x", b"{}").result {
         Err(PluginError::Skip(message)) => assert_eq!(message, "wasm plugin trapped"),
-        other => panic!("expected skip on trap, got {other:?}"),
+        other => panic!("expected explicit pass-through, got {other:?}"),
+    }
+
+    let stack = base_table("no-grant", NO_GRANT, "stack");
+    let plugin = load(&engine, NO_GRANT, &stack).unwrap();
+    match invoke(&plugin, "/x", b"{}").result {
+        Err(PluginError::Reject(status, message)) => {
+            assert_eq!(status.as_u16(), 503);
+            assert_eq!(message, "wasm plugin exceeded stack limit");
+        }
+        other => panic!("expected fail-closed stack overflow, got {other:?}"),
     }
 }
 
@@ -597,6 +606,163 @@ fn tool_allowlist_is_enforced_before_the_wasm_hook() {
         invoke(&plugin, "/other", declared).result.is_ok(),
         "unrelated routes are not inspected"
     );
+}
+
+#[test]
+fn tool_allowlist_is_rechecked_on_the_final_body() {
+    let engine = engine();
+    let mut table = base_table("body-edit", BODY_EDIT, "edit-tool");
+    set_grants(
+        &mut table,
+        &[
+            "request-body:read",
+            "request-body:edit",
+            "finding:detail-vocab",
+        ],
+    );
+    set_tool_allowlist(&mut table, &["search"]);
+    let plugin = load(&engine, BODY_EDIT, &table).unwrap();
+    let declared = br#"{"messages":[],"tools":[{"name":"search"}]}"#;
+    match invoke(&plugin, "/v1/chat/completions", declared).result {
+        Err(PluginError::Reject(status, message)) => {
+            assert_eq!(status.as_u16(), 403);
+            assert!(message.contains("lookup"), "{message}");
+        }
+        other => panic!("expected final-body allowlist reject, got {other:?}"),
+    }
+
+    set_tool_allowlist(&mut table, &["search", "lookup"]);
+    let plugin = load(&engine, BODY_EDIT, &table).unwrap();
+    let out = invoke(&plugin, "/v1/chat/completions", declared);
+    assert!(out.result.is_ok(), "{:?}", out.result);
+    let body: serde_json::Value = serde_json::from_slice(&out.body).unwrap();
+    assert_eq!(body["tools"][0]["name"], "lookup");
+}
+
+#[test]
+fn final_body_limit_fails_closed() {
+    let engine = engine();
+    let mut table = base_table("body-edit", BODY_EDIT, "body-limit");
+    set_grants(
+        &mut table,
+        &[
+            "request-body:read",
+            "request-body:edit",
+            "finding:detail-vocab",
+        ],
+    );
+    set_limits(&mut table, &[("max-body-kib", 1)]);
+    let plugin = load(&engine, BODY_EDIT, &table).unwrap();
+    let pad = "x".repeat(980);
+    let body = format!(r#"{{"model":"m","pad":"{pad}"}}"#);
+    assert!(body.len() <= 1024, "test body must start under the limit");
+    match invoke(&plugin, "/x", body.as_bytes()).result {
+        Err(PluginError::Reject(status, message)) => {
+            assert_eq!(status.as_u16(), 503);
+            assert_eq!(message, "wasm plugin failed");
+        }
+        other => panic!("expected fail-closed body limit, got {other:?}"),
+    }
+
+    set_tool_allowlist(&mut table, &["search"]);
+    let plugin = load(&engine, BODY_EDIT, &table).unwrap();
+    match invoke(&plugin, "/x", body.as_bytes()).result {
+        Err(PluginError::Reject(status, _)) => assert_eq!(status.as_u16(), 413),
+        other => panic!("expected body-limit reject, got {other:?}"),
+    }
+}
+
+#[test]
+fn guest_text_cannot_become_host_messages() {
+    let engine = engine();
+    let mut table = base_table("body-edit", BODY_EDIT, "leak");
+    set_grants(
+        &mut table,
+        &[
+            "request-body:read",
+            "request-body:edit",
+            "finding:detail-vocab",
+        ],
+    );
+    let plugin = load(&engine, BODY_EDIT, &table).unwrap();
+    let leaked = "model-name-sentinel";
+    let body = format!(r#"{{"model":"{leaked}"}}"#);
+    let out = invoke(&plugin, "/x", body.as_bytes());
+    assert!(out.findings.is_empty(), "unknown finding ids are dropped");
+    match out.result {
+        Err(PluginError::Reject(status, message)) => {
+            assert_eq!(status.as_u16(), 503);
+            assert!(!message.contains(leaked), "{message}");
+        }
+        other => panic!("expected fixed reject, got {other:?}"),
+    }
+}
+
+#[test]
+fn manifest_metadata_and_confirm_are_informational() {
+    let engine = engine();
+    let bytes = edit_manifest(NO_GRANT, |toml| {
+        toml.replace(
+            "name = \"no-grant\"",
+            "name = \"no-grant\"\nsuggested-role = \"security\"",
+        )
+    });
+    let mut table = base_table("no-grant", &bytes, "");
+    set_string(&mut table, "confirm", "operator note");
+    let plugin = load(&engine, &bytes, &table)
+        .expect("metadata and confirm must not grant or require anything");
+    assert!(invoke(&plugin, "/x", b"{}").result.is_ok());
+
+    set_string(&mut table, "signature", "not-supported");
+    assert!(
+        parse_wasm_plugin_config("no-grant", &table)
+            .unwrap_err()
+            .contains("not supported"),
+        "signature stays reserved"
+    );
+}
+
+#[test]
+fn dry_run_skips_guest_execution() {
+    let engine = engine();
+    let mut table = base_table("no-grant", NO_GRANT, "init-trap");
+    set_bool(&mut table, "dry_run", true);
+    // A trapping init would refuse load when the guest actually runs.
+    let plugin = load(&engine, NO_GRANT, &table).unwrap();
+    match invoke(&plugin, "/x", b"{}").result {
+        Err(PluginError::Reject(status, message)) => {
+            assert_eq!(status.as_u16(), 503);
+            assert_eq!(message, "wasm plugin failed");
+        }
+        other => panic!("expected dry_run to refuse requests, got {other:?}"),
+    }
+}
+
+#[test]
+fn resource_failures_default_to_fail_closed() {
+    let engine = engine();
+    let mut table = base_table("no-grant", NO_GRANT, "fuel");
+    set_limits(
+        &mut table,
+        &[("fuel-per-call", 20_000), ("fuel-per-kib", 1_000)],
+    );
+    let plugin = load(&engine, NO_GRANT, &table).unwrap();
+    match invoke(&plugin, "/x", b"{}").result {
+        Err(PluginError::Reject(status, message)) => {
+            assert_eq!(status.as_u16(), 503);
+            assert_eq!(message, "wasm plugin exceeded fuel limit");
+        }
+        other => panic!("expected fail-closed fuel limit, got {other:?}"),
+    }
+
+    set_string(&mut table, "on_error", "pass_through");
+    let plugin = load(&engine, NO_GRANT, &table).unwrap();
+    match invoke(&plugin, "/x", b"{}").result {
+        Err(PluginError::Skip(message)) => {
+            assert_eq!(message, "wasm plugin exceeded fuel limit");
+        }
+        other => panic!("expected explicit pass-through, got {other:?}"),
+    }
 }
 
 #[test]

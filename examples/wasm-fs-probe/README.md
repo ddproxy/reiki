@@ -2,7 +2,7 @@
 
 A Phase 1 Wasm plugin that tries four filesystem operations through WASI:
 open, truncate, rename and hard link. It returns `Pass` only when all four fail;
-any success becomes a reject using the embedded `fs-capability-leak` template.
+any success becomes a reject using the embedded `fs-leak` template.
 The test loads the committed component through the real host and checks for
 `Pass`, proving no filesystem capability is available to the guest.
 

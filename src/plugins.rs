@@ -403,6 +403,19 @@ impl PluginChain {
     }
 
     #[cfg(feature = "plugin-wasm")]
+    fn limits_widen(
+        old: &reiki_wasm::config::EffectiveLimits,
+        new: &reiki_wasm::config::EffectiveLimits,
+    ) -> bool {
+        new.memory_mib > old.memory_mib
+            || new.fuel_per_call > old.fuel_per_call
+            || new.fuel_per_kib > old.fuel_per_kib
+            || new.deadline_ms > old.deadline_ms
+            || new.wall_budget_ms > old.wall_budget_ms
+            || new.max_body_kib > old.max_body_kib
+    }
+
+    #[cfg(feature = "plugin-wasm")]
     fn rebuild_wasm_entries(
         &self,
         configured: &BTreeMap<String, toml::Table>,
@@ -451,6 +464,13 @@ impl PluginChain {
                         message,
                     }
                 })?;
+            let new_limits =
+                engine
+                    .effective_limits(&new_cfg)
+                    .map_err(|message| ConfigError::PluginConfig {
+                        name: name.clone(),
+                        message,
+                    })?;
             let streams = new_cfg.streams.clone();
             let explicit = match new_cfg.on_error.as_deref() {
                 Some("pass_through") => Some(OnError::PassThrough),
@@ -459,6 +479,13 @@ impl PluginChain {
             };
 
             if let Some(old) = old {
+                // Re-read and re-pin before reusing or rebuilding an instance.
+                engine.verify_component_file(&new_cfg).map_err(|message| {
+                    ConfigError::PluginConfig {
+                        name: name.clone(),
+                        message,
+                    }
+                })?;
                 if same_settings(&old.table, table) && !old.files_changed() {
                     if old.streams != streams {
                         changed.push(name.clone());
@@ -468,12 +495,31 @@ impl PluginChain {
                 }
                 // Wasm-specific reload narrowing
                 let old_cfg = reiki_wasm::config::parse_wasm_plugin_config(name, &old.table).ok();
-                let narrowing = if let Some(ref oc) = old_cfg {
+                let mut narrowing = if let Some(ref oc) = old_cfg {
                     let old_has_high_or_med = oc.grants.iter().any(|g| g.risk() != "low");
                     reiki_wasm::config::reload_narrowing(oc, &new_cfg, old_has_high_or_med)
                 } else {
                     reiki_wasm::ReloadDecision::RestartNeeded(vec!["config".to_owned()])
                 };
+                // Override comparison alone misses a widening that comes from a
+                // different component manifest. Compare the effective limits the
+                // running instance was built with instead.
+                let effective_widened = old_cfg
+                    .as_ref()
+                    .and_then(|oc| engine.effective_limits(oc).ok())
+                    .is_none_or(|old_limits| Self::limits_widen(&old_limits, &new_limits));
+                if effective_widened {
+                    match &mut narrowing {
+                        reiki_wasm::ReloadDecision::RestartNeeded(reasons) => {
+                            reasons.push("limits.effective".to_owned());
+                        }
+                        reiki_wasm::ReloadDecision::Live => {
+                            narrowing = reiki_wasm::ReloadDecision::RestartNeeded(vec![
+                                "limits.effective".to_owned(),
+                            ]);
+                        }
+                    }
+                }
                 match narrowing {
                     reiki_wasm::ReloadDecision::Live => {
                         // Can live-reload: rebuild instance if build requested, or reuse?
@@ -1404,6 +1450,36 @@ mod tests {
     use super::*;
     use axum::http::header::CONTENT_LENGTH;
     use std::any::Any;
+
+    #[cfg(feature = "plugin-wasm")]
+    #[test]
+    fn effective_limit_widening_is_detected() {
+        use reiki_wasm::config::EffectiveLimits;
+
+        let base = EffectiveLimits {
+            memory_mib: 16,
+            fuel_per_call: 10_000,
+            fuel_per_kib: 200,
+            deadline_ms: 250,
+            wall_budget_ms: 1_000,
+            max_body_kib: 1024,
+        };
+        assert!(!PluginChain::limits_widen(&base, &base));
+        assert!(!PluginChain::limits_widen(
+            &base,
+            &EffectiveLimits {
+                memory_mib: 8,
+                ..base
+            }
+        ));
+        assert!(PluginChain::limits_widen(
+            &base,
+            &EffectiveLimits {
+                deadline_ms: 251,
+                ..base
+            }
+        ));
+    }
 
     #[test]
     fn placeholders_are_compiled_before_the_request_log() {

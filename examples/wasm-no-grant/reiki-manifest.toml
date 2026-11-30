@@ -10,8 +10,11 @@ hooks = ["on-request"]
 
 [literals]
 
+[finding-kinds]
+rule = "wasm.rule"
+
 [log-templates]
-hit = "wasm hit {0}"
+hit = "wasm hit"
 
 [reject-templates.blocked]
 status = 403

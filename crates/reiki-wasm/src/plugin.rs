@@ -30,9 +30,6 @@ use reiki::plugin::types;
 const MAX_REASON_INPUT_CHARS: usize = 4096;
 const MAX_LABEL_INPUT_CHARS: usize = 512;
 const MAX_TOOL_NAME_INPUT_CHARS: usize = 512;
-// Manifest log templates are at most 200 bytes; 128 slots cover every
-// realistic template index while bounding guest-supplied argument vectors.
-const MAX_LOG_ARGS: usize = 128;
 const MAX_REQUEST_STATE_KEY_BYTES: usize = 256;
 const MAX_REQUEST_STATE_VALUE_BYTES: usize = 16 * 1024;
 
@@ -49,7 +46,8 @@ enum TrapKind {
     Fuel,
     Memory,
     Epoch,
-    Other(String),
+    StackOverflow,
+    Other,
 }
 
 struct HostState {
@@ -99,7 +97,8 @@ fn classify_trap(err: &wasmtime::Error) -> TrapKind {
             return match *trap {
                 Trap::OutOfFuel => TrapKind::Fuel,
                 Trap::Interrupt => TrapKind::Epoch,
-                _ => TrapKind::Other(trap.to_string()),
+                Trap::StackOverflow => TrapKind::StackOverflow,
+                _ => TrapKind::Other,
             };
         }
     }
@@ -113,6 +112,8 @@ fn classify_trap(err: &wasmtime::Error) -> TrapKind {
         TrapKind::Fuel
     } else if lower.contains("interrupt") || lower.contains("epoch") {
         TrapKind::Epoch
+    } else if lower.contains("call stack exhausted") || lower.contains("stack overflow") {
+        TrapKind::StackOverflow
     } else if lower.contains("forcing trap when growing memory")
         || (lower.contains("memory")
             && (lower.contains("grow")
@@ -122,15 +123,12 @@ fn classify_trap(err: &wasmtime::Error) -> TrapKind {
     {
         TrapKind::Memory
     } else {
-        TrapKind::Other(msg)
+        TrapKind::Other
     }
 }
 
-fn trap_status(kind: &TrapKind) -> StatusCode {
-    match kind {
-        TrapKind::Fuel | TrapKind::Epoch | TrapKind::Memory => StatusCode::SERVICE_UNAVAILABLE,
-        TrapKind::Other(_) => StatusCode::SERVICE_UNAVAILABLE,
-    }
+fn trap_status(_kind: &TrapKind) -> StatusCode {
+    StatusCode::SERVICE_UNAVAILABLE
 }
 
 fn trap_message(kind: &TrapKind) -> &'static str {
@@ -138,7 +136,8 @@ fn trap_message(kind: &TrapKind) -> &'static str {
         TrapKind::Fuel => "wasm plugin exceeded fuel limit",
         TrapKind::Memory => "wasm plugin exceeded memory limit",
         TrapKind::Epoch => "wasm plugin exceeded deadline",
-        TrapKind::Other(_) => "wasm plugin trapped",
+        TrapKind::StackOverflow => "wasm plugin exceeded stack limit",
+        TrapKind::Other => "wasm plugin trapped",
     }
 }
 
@@ -151,11 +150,15 @@ pub struct WasmPlugin {
     limits: EffectiveLimits,
     grants: BTreeSet<Capability>,
     config: WasmPluginConfig,
-    role_security: bool,
     linker: Linker<HostState>,
 }
 
 impl WasmPlugin {
+    /// The limits this instance actually loaded, for reload comparison.
+    pub fn limits(&self) -> EffectiveLimits {
+        self.limits
+    }
+
     pub fn load(engine: Arc<WasmEngine>, config: WasmPluginConfig) -> Result<Self, String> {
         let loaded = engine.load_component(&config)?;
         Self::from_loaded(engine, loaded)
@@ -166,7 +169,6 @@ impl WasmPlugin {
         let manifest = loaded.manifest().clone();
         let limits = loaded.limits;
         let name = loaded.config.name.clone();
-        let role_security = loaded.config.role == Some(crate::config::Role::Security);
         let config = loaded.config.clone();
         let component = loaded.component;
 
@@ -222,10 +224,13 @@ impl WasmPlugin {
             limits,
             grants,
             config,
-            role_security,
             linker,
         };
-        plugin.run_init()?;
+        // `dry_run` skips all guest execution: settings still load and validate,
+        // but `init` is not called. Requests are refused before the guest runs.
+        if !plugin.config.dry_run {
+            plugin.run_init()?;
+        }
         Ok(plugin)
     }
 
@@ -262,14 +267,16 @@ impl WasmPlugin {
         }
     }
 
-    fn make_store(&self, body_len: usize, budget_ms: u64) -> Store<HostState> {
+    fn make_store(&self, body_len: usize, budget_ms: u64) -> Result<Store<HostState>, PluginError> {
         let mut store = Store::new(self.engine.engine(), self.make_state(budget_ms));
         store.limiter(|s| &mut s.limits);
         let fuel = self.limits.fuel_for_body(body_len);
-        let _ = store.set_fuel(fuel);
+        store
+            .set_fuel(fuel)
+            .map_err(|e| self.fail_closed_error(&format!("cannot set wasm fuel: {e}")))?;
         store.set_epoch_deadline(Self::budget_ticks(budget_ms));
         store.epoch_deadline_trap();
-        store
+        Ok(store)
     }
 
     /// Ticks until a store traps for a given time budget. The engine ticks every
@@ -283,7 +290,9 @@ impl WasmPlugin {
     /// rather than the (possibly much shorter) per-request deadline. It stays
     /// bounded by the wall budget and its host ceiling.
     fn run_init(&self) -> Result<(), String> {
-        let mut store = self.make_store(0, self.limits.wall_budget_ms);
+        let mut store = self
+            .make_store(0, self.limits.wall_budget_ms)
+            .map_err(|e| format!("init {}: {e:?}", self.name))?;
         let config_bytes = toml::to_string(&self.config.config)
             .unwrap_or_default()
             .into_bytes();
@@ -301,34 +310,25 @@ impl WasmPlugin {
         }
         match result {
             Ok(()) => Ok(()),
-            Err(msg) => Err(format!(
-                "init {} failed: {}",
-                self.name,
-                sanitize_reason(&msg)
-            )),
+            Err(_) => Err(format!("init {} failed", self.name)),
         }
     }
 
     fn format_err(&self, _store: &Store<HostState>, err: wasmtime::Error) -> String {
-        let kind = classify_trap(&err);
-        match kind {
-            TrapKind::Fuel => "fuel exhausted".to_owned(),
-            TrapKind::Epoch => "deadline exceeded".to_owned(),
-            TrapKind::Memory => "memory limit exceeded".to_owned(),
-            TrapKind::Other(m) => m,
-        }
+        trap_message(&classify_trap(&err)).to_owned()
     }
 
     fn on_request_impl(&self, ctx: &mut RequestCtx<'_>) -> Result<(), PluginError> {
-        let body_len = ctx.body.len();
-        if body_len > (self.limits.max_body_kib as usize * 1024) {
-            return Err(self.fail_closed_error("request body exceeds wasm max-body-kib"));
+        if self.config.dry_run {
+            return Err(self.fail_closed_error("wasm plugin is in dry_run mode"));
         }
+        let body_len = ctx.body.len();
+        self.enforce_request_bounds(ctx)?;
         self.enforce_tool_allowlist(ctx)?;
 
         // A request gets its own deadline, still capped by the wall budget.
         let request_budget = self.limits.deadline_ms.min(self.limits.wall_budget_ms);
-        let mut store = self.make_store(body_len, request_budget);
+        let mut store = self.make_store(body_len, request_budget)?;
         store.data_mut().request = Some(HostRequest {
             stream: ctx.stream.to_owned(),
             upstream: ctx.upstream.to_owned(),
@@ -354,8 +354,8 @@ impl WasmPlugin {
         if let Some(kind) = store.data().trap.clone() {
             return Err(self.trap_kind_to_error(&kind));
         }
-        if let Err(msg) = init_res {
-            return Err(self.fail_closed_error(&format!("wasm init: {msg}")));
+        if init_res.is_err() {
+            return Err(self.fail_closed_error("wasm init failed"));
         }
 
         let req_res = store.data_mut().table.push(HostRequest {
@@ -388,7 +388,7 @@ impl WasmPlugin {
 
         let (verdict, edit) = match call_res {
             Ok(pair) => pair,
-            Err(msg) => return Err(self.fail_closed_error(&format!("wasm on-request: {msg}"))),
+            Err(_) => return Err(self.fail_closed_error("wasm on-request failed")),
         };
 
         if let Some(edit) = edit {
@@ -398,19 +398,36 @@ impl WasmPlugin {
                 ));
             }
             self.apply_edits(ctx, &edit, &mut store)?;
+            // An edit can change a declared tool or grow the body past the
+            // limit. Check the final bytes, not the bytes the guest first saw.
+            self.enforce_request_bounds(ctx)?;
+            self.enforce_tool_allowlist(ctx)?;
         }
 
         match verdict {
             types::Verdict::Pass => Ok(()),
-            types::Verdict::Skip(msg) => {
-                let msg = sanitize_reason(&msg);
-                Err(PluginError::Skip(msg))
-            }
+            types::Verdict::Skip => Err(PluginError::Skip("skipped".to_owned())),
             types::Verdict::Reject((status, template_id)) => {
                 let (status, message) = self.resolve_reject(status, &template_id)?;
                 Err(PluginError::Reject(status, message))
             }
         }
+    }
+
+    fn enforce_request_bounds(&self, ctx: &RequestCtx<'_>) -> Result<(), PluginError> {
+        if ctx.body.len() <= self.limits.max_body_kib as usize * 1024 {
+            return Ok(());
+        }
+        if self.config.tool_allowlist.is_some() {
+            // The allowlist cannot check a body it cannot hold, so it cannot
+            // promise that no disallowed tool went upstream.
+            tracing::warn!(plugin = %self.name, "request body exceeds wasm max-body-kib");
+            return Err(PluginError::Reject(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body exceeds wasm max-body-kib".to_owned(),
+            ));
+        }
+        Err(self.fail_closed_error("request body exceeds wasm max-body-kib"))
     }
 
     fn enforce_tool_allowlist(&self, ctx: &RequestCtx<'_>) -> Result<(), PluginError> {
@@ -457,20 +474,24 @@ impl WasmPlugin {
 
     fn trap_kind_to_error(&self, kind: &TrapKind) -> PluginError {
         tracing::warn!(plugin = %self.name, kind = ?kind, "wasm plugin trapped");
-        if self.role_security || self.config.on_error.as_deref() == Some("reject") {
-            PluginError::Reject(trap_status(kind), trap_message(kind).to_owned())
+        let message = trap_message(kind);
+        if self.passes_failures_through() {
+            PluginError::Skip(message.to_owned())
         } else {
-            PluginError::Skip(trap_message(kind).to_owned())
+            PluginError::Reject(trap_status(kind), message.to_owned())
         }
+    }
+
+    /// Resource limits and host-detected failures stop the request unless the
+    /// operator explicitly opts into pass-through for this plugin.
+    fn passes_failures_through(&self) -> bool {
+        self.config.on_error.as_deref() == Some("pass_through")
     }
 
     fn fail_closed_error(&self, msg: &str) -> PluginError {
         let msg = sanitize_reason(msg);
         tracing::warn!(plugin = %self.name, "{msg}");
-        let reject = self.role_security
-            || self.config.on_error.as_deref() == Some("reject")
-            || self.fails_closed();
-        fail_closed_result(&msg, reject)
+        fail_closed_result(&msg, !self.passes_failures_through())
     }
 
     fn resolve_reject(
@@ -479,16 +500,13 @@ impl WasmPlugin {
         template_id: &str,
     ) -> Result<(StatusCode, String), PluginError> {
         let Some(tpl) = self.manifest.reject_templates.get(template_id) else {
-            return Err(self.fail_closed_error(&format!("unknown reject template `{template_id}`")));
+            return Err(self.fail_closed_error("unknown reject template"));
         };
         if tpl.status != status {
-            return Err(self.fail_closed_error(&format!(
-                "reject template `{template_id}` status mismatch: plugin returned {status}, manifest has {}",
-                tpl.status
-            )));
+            return Err(self.fail_closed_error("reject template status mismatch"));
         }
         let status = StatusCode::from_u16(status)
-            .map_err(|_| self.fail_closed_error(&format!("invalid reject status {status}")))?;
+            .map_err(|_| self.fail_closed_error("invalid reject status"))?;
         Ok((status, tpl.message.clone()))
     }
 
@@ -518,6 +536,8 @@ impl WasmPlugin {
 }
 
 const MAX_EDIT_OPS: usize = 256;
+const MAX_POINTER_BYTES: usize = 1024;
+const MAX_POINTER_SEGMENTS: usize = 64;
 
 fn apply_edits_inner<C, F>(
     ctx: &mut RequestCtx<'_>,
@@ -612,7 +632,7 @@ fn apply_edit_op(
 
 fn resolve_literal(manifest: &Manifest, id: &str) -> Result<JsonValue, String> {
     let Some(lit) = manifest.literals.get(id) else {
-        return Err(format!("unknown literal `{id}`"));
+        return Err("unknown literal".to_owned());
     };
     Ok(JsonValue::String(lit.clone()))
 }
@@ -623,22 +643,21 @@ fn json_remove(root: &mut JsonValue, pointer: &str) -> Result<(), String> {
         return Err("cannot remove root document".to_owned());
     }
     let (parent_segs, last) = segments.split_at(segments.len() - 1);
-    let parent =
-        json_get_mut(root, parent_segs).ok_or_else(|| format!("path not found: {pointer}"))?;
+    let parent = json_get_mut(root, parent_segs).ok_or_else(|| "path not found".to_owned())?;
     match parent {
         JsonValue::Object(map) => {
             if map.remove(&last[0]).is_none() {
-                return Err(format!("path not found: {pointer}"));
+                return Err("path not found".to_owned());
             }
         }
         JsonValue::Array(arr) => {
             let idx = parse_index(&last[0], arr.len(), true)?;
             if idx >= arr.len() {
-                return Err(format!("path not found: {pointer}"));
+                return Err("path not found".to_owned());
             }
             arr.remove(idx);
         }
-        _ => return Err(format!("path not found: {pointer}")),
+        _ => return Err("path not found".to_owned()),
     }
     Ok(())
 }
@@ -650,8 +669,7 @@ fn json_set(root: &mut JsonValue, pointer: &str, value: JsonValue) -> Result<(),
         return Ok(());
     }
     let (parent_segs, last) = segments.split_at(segments.len() - 1);
-    let parent =
-        json_get_mut(root, parent_segs).ok_or_else(|| format!("path not found: {pointer}"))?;
+    let parent = json_get_mut(root, parent_segs).ok_or_else(|| "path not found".to_owned())?;
     match parent {
         JsonValue::Object(map) => {
             map.insert(last[0].clone(), value);
@@ -663,20 +681,26 @@ fn json_set(root: &mut JsonValue, pointer: &str, value: JsonValue) -> Result<(),
             } else if idx < arr.len() {
                 arr[idx] = value;
             } else {
-                return Err(format!("path not found: {pointer}"));
+                return Err("path not found".to_owned());
             }
         }
-        _ => return Err(format!("path not found: {pointer}")),
+        _ => return Err("path not found".to_owned()),
     }
     Ok(())
 }
 
 fn parse_pointer(pointer: &str) -> Result<Vec<String>, String> {
+    if pointer.len() > MAX_POINTER_BYTES {
+        return Err("JSON pointer is too long".to_owned());
+    }
     if pointer.is_empty() {
         return Ok(Vec::new());
     }
+    if pointer.bytes().filter(|b| *b == b'/').count() > MAX_POINTER_SEGMENTS {
+        return Err("JSON pointer has too many segments".to_owned());
+    }
     if !pointer.starts_with('/') {
-        return Err(format!("invalid JSON pointer `{pointer}`"));
+        return Err("invalid JSON pointer".to_owned());
     }
     pointer[1..]
         .split('/')
@@ -688,7 +712,7 @@ fn parse_pointer(pointer: &str) -> Result<Vec<String>, String> {
                     match chars.next() {
                         Some('0') => out.push('~'),
                         Some('1') => out.push('/'),
-                        _ => return Err(format!("invalid JSON pointer escape in `{pointer}`")),
+                        _ => return Err("invalid JSON pointer escape".to_owned()),
                     }
                 } else {
                     out.push(c);
@@ -702,21 +726,16 @@ fn parse_pointer(pointer: &str) -> Result<Vec<String>, String> {
 fn parse_index(seg: &str, len: usize, for_remove: bool) -> Result<usize, String> {
     if seg == "-" {
         if for_remove {
-            return Err("cannot remove array append index `-`".to_owned());
+            return Err("cannot remove array append index".to_owned());
         }
         return Ok(len);
     }
-    if seg.starts_with('+') {
-        return Err(format!("invalid array index `{seg}`"));
+    if seg.starts_with('+') || (seg.len() > 1 && seg.starts_with('0')) {
+        return Err("invalid array index".to_owned());
     }
-    if seg.len() > 1 && seg.starts_with('0') {
-        return Err(format!("invalid array index `{seg}`"));
-    }
-    let idx: usize = seg
-        .parse()
-        .map_err(|_| format!("invalid array index `{seg}`"))?;
+    let idx: usize = seg.parse().map_err(|_| "invalid array index".to_owned())?;
     if idx > len || (for_remove && idx == len) {
-        return Err(format!("array index out of bounds `{seg}`"));
+        return Err("array index out of bounds".to_owned());
     }
     Ok(idx)
 }
@@ -801,24 +820,25 @@ impl reiki::plugin::finding::Host for HostState {
             self.poisoned = true;
             return Ok(());
         }
-        // Sanitize kind and detail
-        let kind = sanitize_label(&f.kind, 64);
+        // The guest only supplies ids: both the kind label and the detail must
+        // come from the pinned manifest, never from guest text.
+        let Some(declared_kind) = self.manifest.finding_kinds.get(&f.kind) else {
+            return Ok(());
+        };
+        let kind = sanitize_label(declared_kind, 64);
         if kind.is_empty() {
             return Ok(());
         }
-        let detail = f.detail.and_then(|d| {
-            if self.grants.contains(&Capability::FindingDetailVocab) {
-                if !self.manifest.details.iter().any(|v| v == &d) {
-                    // invalid vocab detail - poison? or drop; safer to drop detail
-                    return None;
-                }
-                Some(d)
-            } else {
-                // default-allowed finding can still carry detail? spec says finding:detail-vocab gated
-                // If not granted, drop detail
-                None
-            }
-        });
+        let detail = if self.grants.contains(&Capability::FindingDetailVocab) {
+            let requested = f.detail.unwrap_or_default();
+            self.manifest
+                .details
+                .iter()
+                .find(|v| **v == requested)
+                .cloned()
+        } else {
+            None
+        };
         self.findings.push(reiki_plugin::Reported {
             kind: intern_kind(&self.plugin_name, kind),
             detail,
@@ -889,12 +909,7 @@ impl reiki::plugin::finding_detail_vocab::Host for HostState {
 }
 
 impl reiki::plugin::log::Host for HostState {
-    fn log(
-        &mut self,
-        level: u8,
-        template_id: String,
-        args: Vec<u32>,
-    ) -> Result<(), wasmtime::Error> {
+    fn log(&mut self, level: u8, template_id: String) -> Result<(), wasmtime::Error> {
         if self.poisoned || self.check_deadline().is_err() {
             return Ok(());
         }
@@ -903,9 +918,9 @@ impl reiki::plugin::log::Host for HostState {
             self.poisoned = true;
             return Ok(());
         }
-        // Reject oversized guest input before lookup or tracing. A template id
-        // that reaches the manifest lookup is a bounded manifest key.
-        if template_id.len() > MAX_TEMPLATE_ID_BYTES || args.len() > MAX_LOG_ARGS {
+        // Only bounded manifest keys reach the log; the guest cannot supply
+        // text or values to render into a message.
+        if template_id.len() > MAX_TEMPLATE_ID_BYTES {
             self.poisoned = true;
             return Ok(());
         }
@@ -913,54 +928,16 @@ impl reiki::plugin::log::Host for HostState {
             self.poisoned = true;
             return Ok(());
         };
-        let rendered = render_template(tpl, &args);
+        let message = tpl.as_str();
         match level {
-            0 => tracing::error!(plugin = "wasm", template = %template_id, "{rendered}"),
-            1 => tracing::warn!(plugin = "wasm", template = %template_id, "{rendered}"),
-            2 => tracing::info!(plugin = "wasm", template = %template_id, "{rendered}"),
-            3 => tracing::debug!(plugin = "wasm", template = %template_id, "{rendered}"),
-            _ => tracing::trace!(plugin = "wasm", template = %template_id, "{rendered}"),
+            0 => tracing::error!(plugin = "wasm", template = %template_id, "{message}"),
+            1 => tracing::warn!(plugin = "wasm", template = %template_id, "{message}"),
+            2 => tracing::info!(plugin = "wasm", template = %template_id, "{message}"),
+            3 => tracing::debug!(plugin = "wasm", template = %template_id, "{message}"),
+            _ => tracing::trace!(plugin = "wasm", template = %template_id, "{message}"),
         }
         Ok(())
     }
-}
-
-fn render_template(tpl: &str, args: &[u32]) -> String {
-    let mut out = String::new();
-    let mut chars = tpl.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '{' {
-            let mut num = String::new();
-            while let Some(d) = chars.peek() {
-                if d.is_ascii_digit() {
-                    num.push(*d);
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-            if chars.peek() == Some(&'}') {
-                chars.next();
-                if let Ok(idx) = num.parse::<usize>() {
-                    if let Some(v) = args.get(idx) {
-                        out.push_str(&v.to_string());
-                    } else {
-                        out.push_str("{?}");
-                    }
-                } else {
-                    out.push('{');
-                    out.push_str(&num);
-                    out.push('}');
-                }
-            } else {
-                out.push('{');
-                out.push_str(&num);
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 impl reiki::plugin::reject::Host for HostState {
@@ -1034,7 +1011,7 @@ impl HostPlugin for WasmPlugin {
     }
 
     fn fails_closed(&self) -> bool {
-        self.role_security || self.config.on_error.as_deref() == Some("reject")
+        !self.passes_failures_through()
     }
 
     fn on_request(&self, ctx: &mut RequestCtx<'_>) -> Result<(), PluginError> {
@@ -1065,8 +1042,26 @@ mod tests {
     }
 
     #[test]
-    fn render_template_replaces_args() {
-        assert_eq!(render_template("hit {0} of {1}", &[2, 5]), "hit 2 of 5");
+    fn json_pointer_length_and_segment_count_are_capped() {
+        let long = format!("/{}", "a".repeat(MAX_POINTER_BYTES));
+        assert!(parse_pointer(&long).unwrap_err().contains("too long"));
+        let deep = format!("/{}", "/".repeat(MAX_POINTER_SEGMENTS));
+        assert!(
+            parse_pointer(&deep)
+                .unwrap_err()
+                .contains("too many segments")
+        );
+        assert_eq!(parse_pointer("/a/b").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn stack_overflow_is_a_resource_failure() {
+        let err = wasmtime::Error::new(std::io::Error::other("call stack exhausted"));
+        assert!(matches!(classify_trap(&err), TrapKind::StackOverflow));
+        assert_eq!(
+            trap_message(&TrapKind::StackOverflow),
+            "wasm plugin exceeded stack limit"
+        );
     }
 
     #[test]
@@ -1131,7 +1126,7 @@ mod tests {
     }
 
     #[test]
-    fn guest_messages_are_sanitized_before_a_skip() {
+    fn host_messages_are_sanitized_before_an_explicit_skip() {
         let err = fail_closed_result("line\n\x1b[31mreason", false);
         match err {
             PluginError::Skip(msg) => assert_eq!(msg, "line[31mreason"),
@@ -1147,8 +1142,11 @@ name = "t"
 version = "0.1.0"
 wit-world = "reiki:plugin/plugin@1.0.0"
 
+[finding-kinds]
+rule = "wasm.rule"
+
 [log-templates]
-hit = "hit {0}"
+hit = "hit"
 "#,
         )
         .unwrap();
@@ -1198,26 +1196,50 @@ hit = "hit {0}"
     }
 
     #[test]
-    fn log_bounds_guest_template_id_and_args() {
+    fn log_accepts_only_bounded_manifest_template_ids() {
         use reiki::plugin::log::Host as _;
 
         let mut state = test_state();
-        state
-            .log(2, "x".repeat(MAX_TEMPLATE_ID_BYTES + 1), vec![])
-            .unwrap();
+        state.log(2, "x".repeat(MAX_TEMPLATE_ID_BYTES + 1)).unwrap();
         assert!(state.poisoned);
         assert_eq!(state.log_count, 1);
 
+        // A body string offered as a template id is not a manifest key.
         let mut state = test_state();
-        state
-            .log(2, "hit".to_owned(), vec![1; MAX_LOG_ARGS + 1])
-            .unwrap();
+        state.log(2, "SECRET_BODY_MARKER".to_owned()).unwrap();
         assert!(state.poisoned);
 
         let mut state = test_state();
-        state.log(2, "hit".to_owned(), vec![7]).unwrap();
+        state.log(2, "hit".to_owned()).unwrap();
         assert!(!state.poisoned);
         assert_eq!(state.log_count, 1);
+    }
+
+    #[test]
+    fn finding_kinds_must_be_declared_in_the_manifest() {
+        use reiki::plugin::finding::Host as _;
+
+        let mut state = test_state();
+        state
+            .report(types::Finding {
+                kind: "SECRET_BODY_MARKER".to_owned(),
+                detail: None,
+                count: 1,
+                blocked: false,
+            })
+            .unwrap();
+        assert!(state.findings.is_empty());
+
+        state
+            .report(types::Finding {
+                kind: "rule".to_owned(),
+                detail: None,
+                count: 1,
+                blocked: false,
+            })
+            .unwrap();
+        assert_eq!(state.findings.len(), 1);
+        assert_eq!(state.findings[0].kind, "wasm.rule");
     }
 
     #[test]

@@ -1,8 +1,10 @@
 # body-edit reference plugin
 
-Phase 1 reference plugin that requests `request-body:edit` and returns a host-
-applied edit op. The edit replaces `/model` with the manifest literal
-`redacted-model`.
+Phase 1 reference plugin that requests `request-body:edit` and returns host-
+applied edit ops. The default mode replaces `/model` with the manifest literal
+`redacted-model`; conformance modes also cover a tool-name edit, a body-limit
+growth, invalid ids and an attempt to use request text as host messages. All
+guest strings are manifest ids, never client-facing text.
 
 ## Build
 

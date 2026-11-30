@@ -277,7 +277,7 @@ Phase 1 Wasm plugins run behind the `plugin-wasm` feature, off by default. A bin
 wasm = "/var/lib/reiki/plugins/example.wasm"
 sha256 = "<64 lowercase hex>"
 # role = "security"
-# on_error = "reject"
+# on_error = "pass_through" # opt out of fail-closed Wasm failures
 # streams = ["agent"]
 # grants = ["request-body:read", "finding:detail-vocab"]
 # confirm = "I understand this grant"
@@ -290,7 +290,7 @@ sha256 = "<64 lowercase hex>"
 # plugin-specific = true
 ```
 
-`wasm` and `sha256` are required: the hash pins the exact component bytes and a mismatch fails load. The embedded `reiki-manifest` custom section must match the configured name and declared capabilities. Unknown keys are errors; `signature` and `files` are reserved and unsupported.
+`wasm` and `sha256` are required: the path is canonicalized and must name a regular file under 32 MiB; world-writable files and unsticky world-writable parents are refused. The hash pins the exact bytes and a mismatch fails load. The embedded `reiki-manifest` custom section must match the configured name and declared capabilities. Unknown keys are errors; `signature` and `files` are reserved and unsupported. The manifest's `plugin` metadata, `suggested-role` and the operator's `confirm` are informational only: they grant no capability, verify no signature and do not change the trust decision.
 
 ### Grants and capabilities
 
@@ -317,21 +317,21 @@ Effective limits are `min(manifest, operator override, host ceiling)`; an overri
 | `wall-budget-ms` | 1,000 | 10,000 |
 | `max-body-kib` | 1,024 | 8,192 |
 
-Fuel is charged per call as `fuel-per-call + ceil(body_kib) * fuel-per-kib`. Exceeding fuel, memory or deadline traps the component; `role = "security"` or `on_error = "reject"` fails closed with 503. `deadline-ms` bounds a request including host calls; `wall-budget-ms` bounds load-time instantiation and `init`. Both are checked by host calls and the epoch ticker.
+Fuel is charged per call as `fuel-per-call + ceil(body_kib) * fuel-per-kib`. Exceeding fuel, memory, stack or deadline traps the component; every trap and host-detected failure fails closed with 503 unless the operator explicitly sets `on_error = "pass_through"`. `role = "security"` forbids that opt-out. `deadline-ms` bounds a request including host calls; `wall-budget-ms` bounds load-time instantiation and `init`. Both are checked by host calls and the epoch ticker. `dry_run` skips guest execution: settings are validated, `init` does not run and requests are refused with a fixed error.
 
 ### Reload and restart rules
 
 Reload can only narrow; widening requires a restart.
 
 - Grant removal and stream removal are live. Adding a stream is live for low-only grants; adding one to a plugin with medium or high grants needs a restart.
-- Lowering limits is live; raising one, or removing an override that raises it, needs a restart.
+- Lowering limits is live; raising one, or removing an override that raises it, needs a restart. Reload compares effective limits, including those from a new component manifest, and re-reads and re-verifies the pinned bytes before keeping or rebuilding an instance.
 - `pass_through -> reject` and adding `role = "security"` are live; the reverse needs a restart.
 - Tightening `tool_allowlist` is live; removing it or adding tools needs a restart.
-- New Wasm bytes are live when every grant has low risk; any new medium- or high-risk grant needs a restart. `confirm` only forces a restart when a previously present value changes or is removed.
+- New Wasm bytes are live when every grant has low risk and effective limits do not widen; any new medium- or high-risk grant needs a restart. `confirm` is a human note, not an approval; changing or removing it only forces a restart so a running instance keeps its original declared intent.
 
 ### Request-side tool allowlist
 
-`tool_allowlist = [...]` is host-enforced. For recognized request formats the host reuses `reiki-toolpolicy` request parsing to extract declared tools; a tool outside the list is rejected with 403. Unrecognized paths are unaffected; an unparseable recognized request fails closed.
+`tool_allowlist = [...]` is host-enforced. For recognized request formats the host reuses `reiki-toolpolicy` request parsing to extract declared tools; a tool outside the list is rejected with 403. The check runs before the guest and again on the final body after host-applied edits, so an edit cannot introduce an undeclared tool. Body limits are also rechecked on the final body. Unrecognized paths are unaffected; an unparseable recognized request fails closed.
 
 ### Inspect
 
@@ -346,10 +346,10 @@ Inspect reports the embedded manifest, derived capabilities, default-allowed and
 
 Components target WIT world `reiki:plugin/plugin@1.0.0` from `crates/reiki-wasm/wit/reiki.wit`. Exports:
 
-- `init: func(config: list<u8>) -> result<_, string>` receives `[plugins.<name>.config]` as TOML bytes.
-- `on-request: func(req: borrow<request>) -> result<tuple<verdict, option<request-edit>>, string>`.
+- `init: func(config: list<u8>) -> result<_, list<u8>>` receives `[plugins.<name>.config]` as TOML bytes.
+- `on-request: func(req: borrow<request>) -> result<tuple<verdict, option<request-edit>>, list<u8>>`.
 
-Request edits are host-applied: the plugin returns `edit-op` values with JSON pointers and manifest literal ids; the host validates pointers, resolves literals from the embedded manifest, applies edits and revalidates JSON. Arbitrary rewrites are not supported in Phase 1. The `reiki-manifest` custom section is TOML declaring metadata, hooks, requested gated capabilities, literal and detail vocabularies, log and reject templates, and limits. Reference components live in `examples/wasm-no-grant`, `examples/wasm-body-edit`, `examples/wasm-fs-probe` and `examples/wasm-wasi-imports`, each with source, manifest, README and `rebuild.sh`. Conformance tests run with `cargo test -p reiki-wasm --test conformance` and skip the rebuild comparison when the toolchain is absent.
+Guest error payloads, skip reasons, finding kinds, finding details, log templates, reject templates and edit literals carry no free text: they are ids into manifest tables, capped at load time, and unknown ids are dropped or produce fixed host errors. `verdict::skip` is a unit variant and the host supplies its own reason; `log` takes only a level and a template id. Request edits are host-applied: the plugin returns `edit-op` values with JSON pointers and manifest literal ids; the host caps pointer length and segment count, resolves literals from the embedded manifest, applies edits and revalidates JSON, then rechecks body limits and tool allowlists. Arbitrary rewrites are not supported in Phase 1. The `reiki-manifest` custom section is TOML declaring metadata, hooks, requested gated capabilities, literal and detail vocabularies, `finding-kinds`, log and reject templates, and limits. Reference components live in `examples/wasm-no-grant`, `examples/wasm-body-edit`, `examples/wasm-fs-probe` and `examples/wasm-wasi-imports`, each with source, manifest, README and `rebuild.sh`. Conformance tests run with `cargo test -p reiki-wasm --test conformance` and skip the rebuild comparison when the toolchain is absent.
 
 ## Building without cargo component
 
@@ -376,4 +376,4 @@ wasm-tools validate "$out"
 wasm-tools component wit "$out"
 ```
 
-The inline WASI preview1 adapter supplies `environ_get`, `environ_sizes_get`, `fd_write` and `proc_exit` only; it gives the plugin no filesystem or socket access. Current `wasm-tools` has no metadata subcommand, so the manifest is injected through the text format at component top level, where the inspector reads it. `rebuild.sh` accepts `REIKI_WASM_OUT`, `REIKI_WASM_WORK` and `CARGO_TARGET_DIR` for reproducible builds in a temporary directory.
+The inline WASI preview1 adapter supplies `environ_get`, `environ_sizes_get`, `fd_write`, `clock_time_get` and `proc_exit` only; it gives the plugin no filesystem or socket access. Current `wasm-tools` has no metadata subcommand, so the manifest is injected through the text format at component top level, where the inspector reads it. `rebuild.sh` accepts `REIKI_WASM_OUT`, `REIKI_WASM_WORK` and `CARGO_TARGET_DIR` for reproducible builds in a temporary directory.

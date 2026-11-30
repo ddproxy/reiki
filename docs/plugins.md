@@ -249,7 +249,7 @@ A plugin is trusted code that runs inside the Reiki process.
 
 ## Runtime Wasm plugins
 
-Binaries built with `plugin-wasm` load Wasm component plugins from `[plugins.<name>]` tables with `wasm` and `sha256`. Phase 1 exposes request-side hooks, import-derived capabilities, manifest pinning, host-applied JSON edit ops, limits, reload narrowing, inspect and a request-side tool allowlist. Components run in a Wasmtime sandbox with no filesystem, socket or HTTP capability. See [plugin authoring](plugin-authoring.md#runtime-wasm-plugins).
+Binaries built with `plugin-wasm` load hash-pinned Wasm component plugins from `[plugins.<name>]` tables. Phase 1 exposes request-side hooks, import-derived capabilities, manifest id vocabularies, host-applied JSON edit ops, limits, reload narrowing, inspect and a request-side tool allowlist rechecked on the final body. Components run in a Wasmtime sandbox with no filesystem, socket or HTTP capability; resource and host failures fail closed unless `on_error = "pass_through"` is explicit. Guests return no free text: messages, findings and edits resolve through manifest-declared ids. See [plugin authoring](plugin-authoring.md#runtime-wasm-plugins).
 
 ## Write a plugin
 

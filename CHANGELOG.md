@@ -18,6 +18,7 @@
 - Public-repo hygiene: documentation IPs and neutral upstream names in examples and tests; `make hygiene` rejects internal hostnames with allowlisted exceptions.
 - Reiki probes state and log directories before binding; `[gateway] on_store_error = "closed"` exits on a state probe failure, `"open"` warns, and a log probe failure disables the log file for the run.
 - Reader/wire documents ignore unknown fields and key states; mutations, config and state stay strict.
+- Wasm manifest metadata and `confirm` are informational; neither grants trust nor verifies the component.
 - Peer health OpenAPI allows unknown fields, requires `observed`, extends enums and marks `host`/`sessions` optional.
 - Admin OpenAPI has shared `Error`/`ErrorEnvelope` schemas and content schemas for admin, stream-admin and plugin routes.
 - List routes publish bounded arrays: `/v1/status`, `/v1/stream-console`, `/v1/streams` and `/v1/usage` cap at 256 with totals; `stream-console` has a 64-record audit tail.
@@ -38,6 +39,13 @@
 ### Fixed
 
 - A request-size 402 on the last key now counts in `reiki_failovers_total` with `class="request_error"`.
+- **Breaking:** Wasm guest errors carry no text; `init` and `on-request` return `result<_, list<u8>>` and `log` takes only a level and manifest template id.
+- **Breaking:** Wasm findings, skips, rejects and logs use manifest-declared ids; unknown ids are dropped or produce fixed host errors.
+- **Breaking:** Wasm resource and host failures fail closed by default; only `on_error = "pass_through"` lets a failed request continue.
+- **Breaking:** Wasm `dry_run` skips guest execution entirely and refuses requests with a fixed error.
+- **Breaking:** Wasm reload requires a restart when effective limits widen; every reload re-reads and re-verifies the pinned bytes.
+- **Breaking:** Wasm component paths are canonicalized, must be regular files under 32 MiB, and world-writable files or unsticky world-writable parents are refused.
+- **Breaking:** Wasm request-side tool allowlists and body limits are rechecked on the final body after guest edits.
 
 ### Removed
 

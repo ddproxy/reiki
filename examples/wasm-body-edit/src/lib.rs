@@ -50,16 +50,18 @@ fn exhaust_memory() {
 }
 
 impl Guest for BodyEdit {
-    fn init(config: Vec<u8>) -> Result<(), String> {
+    fn init(config: Vec<u8>) -> Result<(), Vec<u8>> {
         let mode = config_mode(&config);
         MODE.with(|m| *m.borrow_mut() = mode.clone());
         if mode == "init-trap" {
-            return Err("init refused by fixture".to_owned());
+            return Err(Vec::new());
         }
         Ok(())
     }
 
-    fn on_request(req: &Request) -> Result<(types::Verdict, Option<types::RequestEdit>), String> {
+    fn on_request(
+        _req: &Request,
+    ) -> Result<(types::Verdict, Option<types::RequestEdit>), Vec<u8>> {
         let mode = MODE.with(|m| m.borrow().clone());
         if mode == "trap" {
             unreachable!("fixture trap");
@@ -71,18 +73,36 @@ impl Guest for BodyEdit {
             exhaust_memory();
         }
 
-        let body = reiki::plugin::request_body_read::body(req).unwrap_or_default();
         let enabled = reiki::plugin::request_body_edit::enabled();
-        reiki::plugin::log::log(2, "edited", &[body.len() as u32]);
+        reiki::plugin::log::log(2, "edited");
+
+        if mode == "leak" {
+            // Try to use request text as ids. The host must ignore unknown ids
+            // and never turn body bytes into a message, finding or template.
+            let body = reiki::plugin::request_body_read::body(_req).unwrap_or_default();
+            let text = String::from_utf8_lossy(&body).into_owned();
+            reiki::plugin::finding::report(&types::Finding {
+                kind: text.clone(),
+                detail: Some(text.clone()),
+                count: 1,
+                blocked: true,
+            });
+            if !reiki::plugin::reject::has(&text) {
+                return Ok((
+                    types::Verdict::Reject((403, text)),
+                    None,
+                ));
+            }
+        }
 
         let detail = if mode == "vocab-bad" {
-            "client.tool-name"
+            "tool-name"
         } else {
-            "rule.model-redacted"
+            "model-redacted"
         };
         let allowed = reiki::plugin::finding_detail_vocab::allowed(detail);
         reiki::plugin::finding::report(&types::Finding {
-            kind: "wasm.edit".to_owned(),
+            kind: "edit".to_owned(),
             detail: Some(detail.to_owned()),
             count: 1,
             blocked: !allowed || mode == "vocab-bad",
@@ -90,7 +110,7 @@ impl Guest for BodyEdit {
 
         if mode == "reject" {
             return Ok((
-                types::Verdict::Reject((422, "bad-model".to_owned())),
+                types::Verdict::Reject((422, "model-id".to_owned())),
                 None,
             ));
         }
@@ -98,6 +118,8 @@ impl Guest for BodyEdit {
         let (pointer, literal) = match mode.as_str() {
             "bad-literal" => ("/model", "missing-literal"),
             "bad-pointer" => ("model", "redacted-model"),
+            "edit-tool" => ("/tools/0/name", "lookup"),
+            "body-limit" => ("/model", "long-model"),
             _ => ("/model", "redacted-model"),
         };
         let edit = types::RequestEdit {

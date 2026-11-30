@@ -13,19 +13,21 @@ interface types {
     }
 
     record finding {
+        /// Id declared in the manifest `finding-kinds` table, never free text.
         kind: string,
-        /// Sanitized by host; detail-vocab plugins must use manifest/config vocab.
+        /// Id declared in the manifest `details` vocab, never free text.
         detail: option<string>,
         count: u32,
         blocked: bool,
     }
 
-    /// Verdict from on-request. `skip` means the plugin declined this request.
+    /// Verdict from on-request. `skip` means the plugin declined this request and
+    /// the host uses a fixed message; it carries no guest text.
     variant verdict {
         pass,
-        /// (status, template-id). Status is limited by the host manifest templates.
+        /// (status, template-id). The id must name a manifest reject template.
         reject(tuple<u16, string>),
-        skip(string),
+        skip,
     }
 
     /// A literal id declared in the manifest `[literals]` table.
@@ -87,8 +89,9 @@ interface finding-detail-vocab {
 
 /// Default-allowed structured log (template-id + u32 args).
 interface log {
-    /// level: 0=error,1=warn,2=info,3=debug,4=trace
-    log: func(level: u8, template-id: string, args: list<u32>);
+    /// level: 0=error,1=warn,2=info,3=debug,4=trace. The id must name a
+    /// manifest log template; the host renders no guest values.
+    log: func(level: u8, template-id: string);
 }
 
 /// Default-allowed reject templates (manifest-defined).
@@ -131,9 +134,11 @@ world plugin {
     use types.{verdict, request-edit};
     use request-meta.{request};
 
-    /// Called once per store with operator config as TOML bytes.
-    export init: func(config: list<u8>) -> result<_, string>;
+    /// Called once per store with operator config as TOML bytes. A failure has
+    /// no guest text; the host reports a fixed message.
+    export init: func(config: list<u8>) -> result<_, list<u8>>;
 
-    /// Phase 1 request hook. Returns verdict and optional body edit ops.
-    export on-request: func(req: borrow<request>) -> result<tuple<verdict, option<request-edit>>, string>;
+    /// Phase 1 request hook. Returns verdict and optional body edit ops. A
+    /// failure has no guest text; the host reports a fixed message.
+    export on-request: func(req: borrow<request>) -> result<tuple<verdict, option<request-edit>>, list<u8>>;
 }

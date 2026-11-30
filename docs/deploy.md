@@ -307,6 +307,7 @@ Keep the previous binary and config until verification passes, for example `/usr
 | `[peers.NAME]`: `url`, `token_file`, `ca_file` | Live | — | Reader settings, read on the next command. |
 | `[plugins.NAME]`: `enabled`, `streams`, `on_error` | Live | Maybe | `requestlog` and `metrics` keep the running instance and report `plugins.<name>`. |
 | Plugin-specific settings, `watched_files` | Rebuild | Maybe | A plugin with `live_reload() == false` keeps the running instance and reports `plugins.<name>`. |
+| `[plugins.NAME]`: Wasm limits and pins | Rebuild or restart | Maybe | Wasm reload re-reads and re-verifies the pinned bytes; effective-limit widening reports `plugins.<name>` for restart. |
 | `dry_run` | Live | — | Injected by `reiki check` and reload previews; not a config key. |
 
 Reload error cases keep the old state: an unknown plugin, an invalid setting, a missing or too-short key file, and a failed interception CA check. Preview with `reiki reload --dry-run` or `?dry_run=true` on `POST /v1/reload`; the answer carries `changed` and `restart_needed`. See [troubleshooting](troubleshooting.md#reload) for command flags and [monitoring](monitoring.md#post-v1reload) for the route.

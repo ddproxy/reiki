@@ -369,4 +369,4 @@ Only builds with `plugin-wasm` have this subcommand. It reads a Wasm component w
 reiki plugin inspect FILE [--json]
 ```
 
-`FILE` is a required `.wasm` path; `--json` prints the report as JSON instead of text lines such as `name: ...` and `pin: ...`. It does not read the config or contact an admin listener. Exit `0` for a readable component, `1` for an unreadable file or invalid component, `2` for a usage error. See [plugin authoring](plugin-authoring.md).
+`FILE` is a required `.wasm` path; `--json` prints the report as JSON instead of text lines such as `name: ...` and `pin: ...`. It does not read the config, verify an operator hash or contact an admin listener, and manifest metadata is displayed as information only. Exit `0` for a readable component, `1` for an unreadable file or invalid component, `2` for a usage error. See [plugin authoring](plugin-authoring.md).

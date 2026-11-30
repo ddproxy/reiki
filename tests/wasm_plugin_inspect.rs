@@ -3,16 +3,15 @@
 use std::path::Path;
 use std::process::Command;
 
-const FIXTURES: &[(&str, &str)] = &[
-    (
-        "no-grant",
-        "8c0345cbe4b07e589a508f977dd9cf6b4d4f49e063a66922a874f962b8f279c1",
-    ),
-    (
-        "body-edit",
-        "36ab9202adc63ccbaf2f2b2147f81612894af362ba297d9a4f0d933fd16c3db0",
-    ),
-];
+use sha2::{Digest, Sha256};
+
+const FIXTURES: &[&str] = &["no-grant", "body-edit"];
+
+fn sha256(bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(bytes);
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
 
 fn fixture(name: &str) -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -38,10 +37,11 @@ fn run(args: &[&str]) -> std::process::Output {
 
 #[test]
 fn plugin_inspect_prints_text_and_json_for_both_fixtures() {
-    for (name, sha256) in FIXTURES {
+    for name in FIXTURES {
         let file = fixture(name);
+        let expected = sha256(&std::fs::read(&file).unwrap());
         let text = String::from_utf8(run(&["plugin", "inspect", &file]).stdout).unwrap();
-        assert!(text.contains(&format!("sha256: {sha256}")), "{text}");
+        assert!(text.contains(&format!("sha256: {expected}")), "{text}");
         assert!(text.contains(&format!("name: {name}")), "{text}");
         assert!(
             text.contains("pin: manifest-present=true section=reiki-manifest"),
@@ -51,7 +51,7 @@ fn plugin_inspect_prints_text_and_json_for_both_fixtures() {
         let json = run(&["plugin", "inspect", &file, "--json"]).stdout;
         let report: serde_json::Value = serde_json::from_slice(&json).unwrap();
         assert_eq!(report["name"].as_str(), Some(*name));
-        assert_eq!(report["sha256"].as_str(), Some(*sha256));
+        assert_eq!(report["sha256"].as_str(), Some(expected.as_str()));
         assert!(report["derived_capabilities"].is_array());
         assert!(
             report["derived_capabilities"]

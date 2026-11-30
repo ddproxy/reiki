@@ -1,7 +1,11 @@
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use sha2::{Digest, Sha256};
 use wasmtime::component::Component;
@@ -18,6 +22,34 @@ use crate::manifest::{EmbeddedManifest, HostCeilings, extract_embedded_manifest}
 /// so each call is bounded by its configured budget rather than by this constant.
 pub(crate) const EPOCH_TICK_MS: u64 = 10;
 const EPOCH_TICK: Duration = Duration::from_millis(EPOCH_TICK_MS);
+/// Components are pinned by hash, but an unbounded read is still a denial of
+/// service before the hash is checked. Keep the load-time allocation bounded.
+pub const MAX_COMPONENT_BYTES: usize = 32 * 1024 * 1024;
+
+#[cfg(unix)]
+fn reject_world_writable(path: &Path) -> Result<(), String> {
+    let mut current: PathBuf = path.to_path_buf();
+    let mut is_file = true;
+    loop {
+        let meta = std::fs::metadata(&current)
+            .map_err(|e| format!("cannot stat {}: {e}", current.display()))?;
+        let mode = meta.permissions().mode();
+        // A sticky world-writable parent (e.g. /tmp) does not let another user
+        // replace this file; the file itself must never be world-writable.
+        if mode & 0o002 != 0 && (is_file || mode & 0o1000 == 0) {
+            return Err(format!("{} is world-writable", current.display()));
+        }
+        if !current.pop() {
+            return Ok(());
+        }
+        is_file = false;
+    }
+}
+
+#[cfg(not(unix))]
+fn reject_world_writable(_path: &Path) -> Result<(), String> {
+    Ok(())
+}
 
 /// Compiled Wasm engine shared across plugins.
 pub struct WasmEngine {
@@ -65,9 +97,74 @@ impl WasmEngine {
     }
 
     pub fn load_component(&self, config: &WasmPluginConfig) -> Result<LoadedComponent, String> {
-        let bytes = std::fs::read(&config.wasm)
-            .map_err(|e| format!("cannot read {}: {e}", config.wasm.display()))?;
+        let bytes = self.read_component(config)?;
         self.load_component_bytes(config, &bytes)
+    }
+
+    /// Read a pinned component from a safe path. The path is canonicalised, must
+    /// name a regular file, and neither the file nor any parent may be
+    /// world-writable. The size is bounded before the bytes are read.
+    pub fn read_component(&self, config: &WasmPluginConfig) -> Result<Vec<u8>, String> {
+        let path = config
+            .wasm
+            .canonicalize()
+            .map_err(|e| format!("cannot canonicalize {}: {e}", config.wasm.display()))?;
+        let meta =
+            std::fs::metadata(&path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        if meta.len() > MAX_COMPONENT_BYTES as u64 {
+            return Err(format!(
+                "component {} exceeds {} bytes",
+                path.display(),
+                MAX_COMPONENT_BYTES
+            ));
+        }
+        reject_world_writable(&path)?;
+        let bytes =
+            std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if bytes.len() > MAX_COMPONENT_BYTES {
+            return Err(format!(
+                "component {} exceeds {} bytes",
+                path.display(),
+                MAX_COMPONENT_BYTES
+            ));
+        }
+        Ok(bytes)
+    }
+
+    /// Re-read and re-verify the pinned bytes without compiling or instantiating.
+    /// Reload uses this before it keeps a running instance.
+    pub fn verify_component_file(&self, config: &WasmPluginConfig) -> Result<(), String> {
+        let bytes = self.read_component(config)?;
+        let actual = sha256_hex(&bytes);
+        if actual != config.sha256 {
+            return Err(format!(
+                "sha256 mismatch for {}: expected {}, got {actual}",
+                config.wasm.display(),
+                config.sha256
+            ));
+        }
+        Ok(())
+    }
+
+    /// Effective limits for a pinned component, resolved from its manifest and
+    /// operator overrides without compiling it.
+    pub fn effective_limits(&self, config: &WasmPluginConfig) -> Result<EffectiveLimits, String> {
+        let bytes = self.read_component(config)?;
+        let actual = sha256_hex(&bytes);
+        if actual != config.sha256 {
+            return Err(format!(
+                "sha256 mismatch for {}: expected {}, got {actual}",
+                config.wasm.display(),
+                config.sha256
+            ));
+        }
+        let embedded = extract_embedded_manifest(&bytes)?;
+        config
+            .limits
+            .resolve(&embedded.manifest.limits, &self.ceilings)
     }
 
     pub fn load_component_bytes(
@@ -290,4 +387,113 @@ fn validate_role(
     // manifest suggested-role is informational.
     let _ = manifest;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use super::{MAX_COMPONENT_BYTES, WasmEngine, sha256_hex};
+    use crate::config::{WasmPluginConfig, parse_wasm_plugin_config};
+
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new(tag: &str) -> Self {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("reiki-wasm-path-{tag}-{stamp}"));
+            fs::create_dir(&path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn config(path: &Path, bytes: &[u8]) -> WasmPluginConfig {
+        let mut table = toml::Table::new();
+        table.insert(
+            "wasm".to_owned(),
+            toml::Value::String(path.display().to_string()),
+        );
+        table.insert("sha256".to_owned(), toml::Value::String(sha256_hex(bytes)));
+        parse_wasm_plugin_config("fixture", &table).unwrap()
+    }
+
+    #[test]
+    fn component_size_is_bounded() {
+        assert_eq!(MAX_COMPONENT_BYTES, 32 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_regular_file_and_a_symlink_to_it_can_be_read() {
+        let engine = WasmEngine::new().unwrap();
+        let root = TempRoot::new("regular");
+        let file = root.path().join("plugin.wasm");
+        let bytes = b"component bytes";
+        fs::write(&file, bytes).unwrap();
+        let link = root.path().join("link.wasm");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+
+        assert_eq!(engine.read_component(&config(&file, bytes)).unwrap(), bytes);
+        assert_eq!(engine.read_component(&config(&link, bytes)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn directories_and_symlinks_to_them_are_refused() {
+        let engine = WasmEngine::new().unwrap();
+        let root = TempRoot::new("directory");
+        let dir = root.path().join("plugin.wasm");
+        fs::create_dir(&dir).unwrap();
+        let link = root.path().join("link.wasm");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+
+        let err = engine.read_component(&config(&dir, b"x")).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+        let err = engine.read_component(&config(&link, b"x")).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn world_writable_files_are_refused() {
+        let engine = WasmEngine::new().unwrap();
+        let root = TempRoot::new("file");
+        let file = root.path().join("plugin.wasm");
+        let bytes = b"component bytes";
+        fs::write(&file, bytes).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+
+        let err = engine.read_component(&config(&file, bytes)).unwrap_err();
+        assert!(err.contains("world-writable"), "{err}");
+    }
+
+    #[test]
+    fn world_writable_non_sticky_parents_are_refused() {
+        let engine = WasmEngine::new().unwrap();
+        let root = TempRoot::new("parent");
+        let dir = root.path().join("plugins");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777)).unwrap();
+        let file = dir.join("plugin.wasm");
+        let bytes = b"component bytes";
+        fs::write(&file, bytes).unwrap();
+
+        let err = engine.read_component(&config(&file, bytes)).unwrap_err();
+        assert!(err.contains("world-writable"), "{err}");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }

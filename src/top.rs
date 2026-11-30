@@ -628,7 +628,14 @@ async fn live_loop(
             _ = frame_tick.tick() => {
                 if frozen.is_none() {
                     fleet.advance(Instant::now());
-                    sample_fleet(&mut history, &fleet, &all, Instant::now(), &mut last_sample, redraw);
+                    sample_fleet(
+                        &mut history,
+                        &mut fleet,
+                        &all,
+                        Instant::now(),
+                        &mut last_sample,
+                        redraw,
+                    );
                 }
                 draw_now = true;
             }
@@ -1205,15 +1212,17 @@ fn chart_series(
 }
 
 /// Pushes one host sample for each fresh peer, at most once per `every`. Called from the redraw
-/// tick, so the sparkline's time axis is the redraw interval whatever the feeds do.
+/// tick, so the sparkline's time axis is the redraw interval whatever the feeds do. Upstream key
+/// state and rate limits are sampled from the same polled status on that tick.
 fn sample_fleet(
     history: &mut History,
-    fleet: &Fleet,
+    fleet: &mut Fleet,
     names: &[String],
     now: Instant,
     last: &mut HashMap<String, Instant>,
     every: Duration,
 ) {
+    fleet.sample_upstreams(names, now);
     // A tick that lands a few milliseconds early would skip a whole interval, so accept ninety
     // percent of one.
     let due_after = every - every / 10;
@@ -1917,7 +1926,7 @@ mod tests {
         let mut last = HashMap::new();
         let count = |h: &History| h.series("peer-a", Metric::Sessions).len();
 
-        sample_fleet(&mut history, &fleet, &names, t0, &mut last, every);
+        sample_fleet(&mut history, &mut fleet, &names, t0, &mut last, every);
         assert_eq!(count(&history), 1);
         apply_feed(
             &mut fleet,
@@ -1927,7 +1936,7 @@ mod tests {
         );
         sample_fleet(
             &mut history,
-            &fleet,
+            &mut fleet,
             &names,
             t0 + Duration::from_millis(500),
             &mut last,
@@ -1936,7 +1945,7 @@ mod tests {
         assert_eq!(count(&history), 1, "half an interval is not due");
         sample_fleet(
             &mut history,
-            &fleet,
+            &mut fleet,
             &names,
             t0 + Duration::from_secs(1),
             &mut last,
@@ -1945,7 +1954,7 @@ mod tests {
         assert_eq!(count(&history), 2);
         sample_fleet(
             &mut history,
-            &fleet,
+            &mut fleet,
             &names,
             t0 + Duration::from_millis(1200),
             &mut last,
@@ -1985,13 +1994,62 @@ mod tests {
         let mut last = HashMap::new();
         sample_fleet(
             &mut history,
-            &fleet,
+            &mut fleet,
             &["peer-a".to_owned()],
             t0 + Duration::from_secs(40),
             &mut last,
             Duration::from_secs(1),
         );
         assert!(history.series("peer-a", Metric::Sessions).is_empty());
+    }
+
+    #[test]
+    fn sample_fleet_records_upstream_state_from_polled_health() {
+        let t0 = Instant::now();
+        let mut fleet = Fleet::new(Duration::from_secs(30));
+        let doc = r#"{
+    "age_seconds" : 0,
+    "observed" : [],
+    "failures" : {},
+    "instance" : "peer-a",
+    "observed_at" : "t",
+    "reiki_version" : "0.10.3",
+    "upstreams" : [{
+        "name" : "zen", "healthy_keys" : 1, "cooling_keys" : 0, "disabled_keys" : 0,
+        "cooling_combinations" : 0, "soonest_cooldown_seconds" : null,
+        "last_status_class" : "2xx", "limited_1h" : 3
+    }]
+}
+"#;
+        apply_feed(
+            &mut fleet,
+            "peer-a",
+            FeedEvent::Snapshot(doc.to_owned()),
+            t0,
+        );
+        let names = vec!["peer-a".to_owned()];
+        let mut history = History::new(History::DEFAULT_CAPACITY);
+        let mut last = HashMap::new();
+        sample_fleet(
+            &mut history,
+            &mut fleet,
+            &names,
+            t0,
+            &mut last,
+            Duration::from_secs(1),
+        );
+        assert_eq!(
+            fleet.upstream_values("peer-a", "zen", reiki_top::UpstreamMetric::Keys),
+            vec![8]
+        );
+        assert_eq!(
+            fleet.upstream_values("peer-a", "zen", reiki_top::UpstreamMetric::Limited),
+            vec![3]
+        );
+        assert_eq!(
+            fleet.upstream_values("ALL", "zen", reiki_top::UpstreamMetric::Limited),
+            vec![3]
+        );
     }
 
     #[test]

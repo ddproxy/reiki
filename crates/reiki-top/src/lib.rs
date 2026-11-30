@@ -16,9 +16,14 @@ pub mod matrix;
 pub mod streams;
 #[cfg(feature = "tui")]
 pub mod ui;
+pub mod upstream;
 pub mod view;
 
+pub use upstream::{Metric as UpstreamMetric, Sample as UpstreamSample};
+
+use matrix::FLEET_PEER;
 use streams::StreamsView;
+use upstream::UpstreamHistory;
 
 /// One peer's health plus when this host received it.
 #[derive(Debug, Clone)]
@@ -46,6 +51,9 @@ pub struct Fleet {
     local_streams: Option<StreamsView>,
     /// Why the local stream console could not be refreshed, if it could not.
     streams_error: Option<String>,
+    /// Bounded key-state and rate-limit rings sampled from the last polled health. In memory
+    /// only: a restart starts with an empty window.
+    upstream_history: UpstreamHistory,
 }
 
 /// One upstream row of the provider summary: counts summed over every fresh peer.
@@ -87,6 +95,7 @@ impl Fleet {
             local_cost: None,
             local_streams: None,
             streams_error: None,
+            upstream_history: UpstreamHistory::new(upstream::CAPACITY),
         }
     }
 
@@ -144,6 +153,50 @@ impl Fleet {
                 advanced_at: now,
             },
         );
+    }
+
+    /// Takes one sample per fresh upstream from the last polled health documents, plus an
+    /// aggregate for the fleet row. Samples go into bounded in-memory rings; stale peers and
+    /// missing usage fields never invent a value.
+    pub fn sample_upstreams(&mut self, names: &[String], now: Instant) {
+        let mut pending = Vec::new();
+        let mut totals: HashMap<String, (u32, u32, u32)> = HashMap::new();
+        for name in names {
+            let Some(peer) = self.peer(name, now).filter(|p| !p.stale) else {
+                continue;
+            };
+            for upstream in &peer.health.upstreams {
+                pending.push((
+                    name.clone(),
+                    upstream.name.clone(),
+                    UpstreamSample::from_upstream(upstream),
+                ));
+                let total = u64::from(upstream.healthy_keys)
+                    + u64::from(upstream.cooling_keys)
+                    + u64::from(upstream.disabled_keys);
+                let entry = totals.entry(upstream.name.clone()).or_insert((0, 0, 0));
+                entry.0 = entry.0.saturating_add(upstream.healthy_keys);
+                entry.1 = entry
+                    .1
+                    .saturating_add(u32::try_from(total).unwrap_or(u32::MAX));
+                entry.2 = entry.2.saturating_add(upstream.limited_1h.unwrap_or(0));
+            }
+        }
+        for (peer, upstream, sample) in pending {
+            self.upstream_history.push(&peer, &upstream, sample);
+        }
+        for (upstream, (healthy, total, limited)) in totals {
+            self.upstream_history.push(
+                FLEET_PEER,
+                &upstream,
+                UpstreamSample::from_counts(healthy, total, limited),
+            );
+        }
+    }
+
+    /// Raw values of one sampled upstream figure over the retained window, oldest first.
+    pub fn upstream_values(&self, peer: &str, upstream: &str, metric: UpstreamMetric) -> Vec<u64> {
+        self.upstream_history.values(peer, upstream, metric)
     }
 
     /// Records why a peer's feed failed. The reason stays until the next snapshot, so a peer that
@@ -587,6 +640,23 @@ mod tests {
         );
         assert_eq!(fleet.local_failures("peer-a").unwrap().len(), 1);
         assert!(fleet.local_failures("peer-b").is_none());
+    }
+
+    #[test]
+    fn upstream_samples_are_bounded_per_series() {
+        use crate::upstream::{Metric, Sample, UpstreamHistory};
+
+        let mut history = UpstreamHistory::new(2);
+        for limited in [1_u32, 4, 2] {
+            history.push("peer-a", "zen", Sample::from_counts(1, 2, limited));
+        }
+        assert_eq!(
+            history.values("peer-a", "zen", Metric::Keys),
+            vec![4, 4],
+            "only the last two samples remain"
+        );
+        assert_eq!(history.values("peer-a", "zen", Metric::Limited), vec![4, 2]);
+        assert!(history.values("peer-a", "open", Metric::Keys).is_empty());
     }
 
     #[test]

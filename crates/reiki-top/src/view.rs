@@ -12,6 +12,7 @@ use crate::matrix::{
     Cell, FLEET_PEER, History, MINUTE_SLOTS, Matrix, Metric, PeerColumn, PeerSort, Pressure, Row,
     is_fleet_row, order_peers, resolve,
 };
+use crate::upstream::Metric as UpstreamMetric;
 
 /// How a span should read on the terminal. `Plain` is the caller's default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +269,27 @@ fn trend(buckets: &[u32; 12]) -> String {
         .iter()
         .map(|&n| level(u64::from(n), peak).unwrap_or('·'))
         .collect()
+}
+
+/// The last samples of one upstream, as one character per tick. Keys are already a level in
+/// 0..=8; limits scale to the busiest tick in the window, never below one.
+fn upstream_spark(values: &[u64], scale: u64) -> String {
+    values
+        .iter()
+        .skip(values.len().saturating_sub(SPARK_LEN))
+        .map(|&v| level(v, scale).unwrap_or('·'))
+        .collect()
+}
+
+/// Key-state and rate-limit sparklines for one subject and upstream. No samples means no line.
+fn upstream_sparks(fleet: &Fleet, peer: &str, upstream: &str) -> Option<(String, String)> {
+    let keys = fleet.upstream_values(peer, upstream, UpstreamMetric::Keys);
+    let limited = fleet.upstream_values(peer, upstream, UpstreamMetric::Limited);
+    if keys.is_empty() && limited.is_empty() {
+        return None;
+    }
+    let peak = limited.iter().copied().max().unwrap_or(0).max(1);
+    Some((upstream_spark(&keys, 8), upstream_spark(&limited, peak)))
 }
 
 /// The full scale a cooldown bar is drawn against. `None` for the class means the remaining
@@ -743,14 +765,16 @@ pub fn fleet_detail(fleet: &Fleet, peers: &[String], now: Instant, width: usize)
         if rows.is_empty() {
             continue;
         }
-        out.push(line(
-            vec![
-                span(format!("  {}  ", col.upstream), Style::Title),
-                span(format!("{requests} requests"), Style::Plain),
-                span(format!("  {limited} limited"), Style::Warn),
-            ],
-            width,
-        ));
+        let mut spans = vec![
+            span(format!("  {}  ", col.upstream), Style::Title),
+            span(format!("{requests} requests"), Style::Plain),
+            span(format!("  {limited} limited"), Style::Warn),
+        ];
+        if let Some((keys, limited_spark)) = upstream_sparks(fleet, FLEET_PEER, &col.upstream) {
+            spans.push(span(format!("  healthy {keys}"), Style::Plain));
+            spans.push(span(format!("  limited {limited_spark}"), Style::Warn));
+        }
+        out.push(line(spans, width));
         out.extend(rows);
     }
     if out.len() == 2 {
@@ -919,6 +943,17 @@ fn peer_card(fleet: &Fleet, name: &str, now: Instant, width: usize, out: &mut Ve
                 spans.push(span(format!("  {}", trend(&buckets)), style));
             }
             out.push(line(spans, width));
+        }
+        if let Some((keys, limited)) = upstream_sparks(fleet, name, &u.name) {
+            out.push(line(
+                vec![
+                    span("    healthy ", Style::Plain),
+                    span(keys, Style::Plain),
+                    span("  limited ", Style::Warn),
+                    span(limited, Style::Warn),
+                ],
+                width,
+            ));
         }
         if let Some(keys) = &u.keys {
             for k in keys {
@@ -2277,6 +2312,82 @@ mod tests {
         let line = find(&card, "zen:").plain_text();
         assert!(line.contains("zen: [team-a] 1 healthy"), "{line:?}");
         assert!(!find(&card, "open:").plain_text().contains('['));
+    }
+
+    #[test]
+    fn upstream_sparklines_track_sampled_key_and_limit_state() {
+        let t0 = Instant::now();
+        let mut f = fleet();
+        let peers = names(&["peer-a"]);
+        for (i, (healthy, cooling, limited)) in [(1, 1, 0), (0, 1, 1), (0, 1, 4), (2, 0, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = t0 + Duration::from_secs(i as u64);
+            add(
+                &mut f,
+                "peer-a",
+                &fleet_usage_doc("peer-a", 10, limited, healthy, cooling),
+                at,
+            );
+            f.sample_upstreams(&peers, at);
+        }
+        let card = texts(&peer_detail(&f, "peer-a", t0 + Duration::from_secs(3), 160));
+        let line = card
+            .iter()
+            .find(|l| l.contains("healthy ") && l.contains("limited "))
+            .unwrap_or_else(|| panic!("no upstream sparkline in {card:?}"));
+        assert!(line.contains("healthy ▄··█"), "{line:?}");
+        assert!(line.contains("limited ·▂█▄"), "{line:?}");
+    }
+
+    #[test]
+    fn the_all_detail_draws_aggregate_upstream_sparklines() {
+        let t0 = Instant::now();
+        let mut f = fleet();
+        let peers = names(&["peer-a", "peer-b"]);
+        for (i, limited) in [1_u32, 4].into_iter().enumerate() {
+            let at = t0 + Duration::from_secs(i as u64);
+            add(
+                &mut f,
+                "peer-a",
+                &fleet_usage_doc("peer-a", 10, limited, 1, 0),
+                at,
+            );
+            add(
+                &mut f,
+                "peer-b",
+                &fleet_usage_doc("peer-b", 5, limited, 0, 1),
+                at,
+            );
+            f.sample_upstreams(&peers, at);
+        }
+        let lines = texts(&fleet_detail(&f, &peers, t0 + Duration::from_secs(1), 160));
+        let line = lines
+            .iter()
+            .find(|l| l.contains("healthy ") && l.contains("limited "))
+            .unwrap_or_else(|| panic!("no fleet sparkline in {lines:?}"));
+        assert!(line.contains("healthy ▄▄"), "{line:?}");
+        assert!(line.contains("limited ▂█"), "{line:?}");
+    }
+
+    #[test]
+    fn upstream_sparklines_stay_inside_narrow_cards() {
+        let t0 = Instant::now();
+        let mut f = fleet();
+        let peers = names(&["peer-a"]);
+        add(
+            &mut f,
+            "peer-a",
+            &fleet_usage_doc("peer-a", 10, 2, 1, 0),
+            t0,
+        );
+        f.sample_upstreams(&peers, t0);
+        for width in [0, 1, 10, 40, 160] {
+            for line in peer_detail(&f, "peer-a", t0, width) {
+                assert!(line.plain_text().chars().count() <= width, "{line:?}");
+            }
+        }
     }
 
     #[test]

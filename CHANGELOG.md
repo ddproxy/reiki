@@ -13,6 +13,7 @@
 - `[tunnel] stop_drain_timeout_secs` (default 5, 0 to 60) bounds the cut of active tunnels at stop; a stop finishes within `[service] shutdown_timeout_secs` plus that bound.
 - Provider health OpenAPI carries response examples; golden example documents are generated from them and covered by a contract test.
 - Full-surface OpenAPI golden and `scripts/openapi-diff.py` report removed, renamed, retyped, newly required and constraint-changed fields; CI reports provider-health schema diffs on pull requests.
+- `reiki top` detail cards and the fleet detail draw key-state and rate-limit sparklines from a bounded in-memory ring of polled health; no setting or persistence is added.
 
 ### Changed
 

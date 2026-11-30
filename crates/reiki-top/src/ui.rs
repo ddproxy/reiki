@@ -2011,6 +2011,32 @@ mod tests {
     }
 
     #[test]
+    fn the_detail_pane_renders_upstream_sparklines_into_the_buffer() {
+        let t0 = std::time::Instant::now();
+        let mut fleet = crate::Fleet::new(Duration::from_secs(90));
+        let peers = vec!["peer-a".to_owned()];
+        for (i, limited) in [0_u32, 2, 5].into_iter().enumerate() {
+            let at = t0 + Duration::from_secs(i as u64);
+            let doc = format!(
+                r#"{{"instance":"peer-a","reiki_version":"0.10.3","observed_at":"t",
+                    "age_seconds":0,"observed":[],"failures":{{}},"upstreams":[
+                    {{"name":"zen","healthy_keys":1,"cooling_keys":0,"disabled_keys":0,
+                      "cooling_combinations":0,"soonest_cooldown_seconds":null,
+                      "last_status_class":"2xx","limited_1h":{limited}}}]}}"#
+            );
+            fleet.apply_snapshot("peer-a", crate::Health::from_json(&doc).unwrap(), at);
+            fleet.sample_upstreams(&peers, at);
+        }
+        let card = crate::view::peer_detail(&fleet, "peer-a", t0 + Duration::from_secs(2), 100);
+        let mut fixture = Fixture::sample();
+        fixture.detail = Some(card);
+        let buffer = rendered_matrix(&fixture, &UiState::default(), 100, 40);
+        let text = all_text(&buffer);
+        assert!(text.contains("healthy ███"), "keys held: {text}");
+        assert!(text.contains("limited ·▃█"), "limits drawn: {text}");
+    }
+
+    #[test]
     fn the_tab_and_footer_follow_the_provider_filter_and_pause() {
         let state = UiState {
             paused: true,

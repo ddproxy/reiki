@@ -56,7 +56,7 @@ A combination cooldown is a narrower state: the key stays available for other ro
 | 400 | anything else, after the checks above and configured phrases | pass-through | None | Response relayed |
 | 402 | JSON `error.message` or `message` contains `fewer max_tokens` or `can only afford`; whole-body match only when not JSON | `request_error` | None | Next key; relay the last upstream 402 if no key serves |
 | 402 | anything else, after request-size, quota and configured rate-limit checks | `quota_exhausted` | Cooling for `(route, model)` | Next key |
-| 429 | `usage exceeded`, `quota`, `free usage limit` or `insufficient` | `quota_exhausted` | Cooling, whole key | Next key |
+| 429 | `usage exceeded`, `quota` or `insufficient` | `quota_exhausted` | Cooling, whole key | Next key |
 | 429 | none of the above | `rate_limited` | Cooling for `(route, model)` | Next key |
 | 403 | `error code: 10` (edge block page) | pass-through | None | Response relayed |
 | 403 | `access is disabled`, `free tier` or `not enabled` | `access_disabled` | None | Skip key for this request |
@@ -69,26 +69,31 @@ A combination cooldown is a narrower state: the key stays available for other ro
 | other (404, 413 without a phrase, 422, ...) | none | pass-through | None | Response relayed |
 | No response | connect or timeout | `transient` | Counted as a transient failure | See [transport failures](#transport-failures) |
 
-`(route, model)` means that combination; for a request with no `model`, the failure cools the whole key. Each upstream can extend the built-in phrases. A cooldown only moves later: a shorter failure does not shorten a longer one, while a later, longer failure extends it. See [cooldowns](#cooldowns) and [providers](providers.md) for the upstream switches.
+`(route, model)` means that combination; for a request with no `model`, the failure cools the whole key. Each upstream can extend the built-in phrases with a preset and its own lists. A cooldown only moves later: a shorter failure does not shorten a longer one, while a later, longer failure extends it. See [cooldowns](#cooldowns) and [providers](providers.md) for the upstream switches.
 
 Invalid-credential phrases matched on `403`: `invalid api key`, `incorrect api key`, `api key is invalid`, `api key not valid`, `api key is not valid`, `api key has expired`, `api key has been revoked`, `api key is disabled`, `api_key_invalid`, `invalid_api_key`, `invalid x-api-key`, `invalid credential`, `credential has been revoked`, `credential has expired`, `invalid token`, `token has been revoked`, `token has expired`.
 
 ## Custom response phrases
 
-Each upstream may add body phrases to the built-in lists:
+Each upstream can select a named phrase bundle and add its own phrases to the built-in lists:
 
 ```toml
 [upstream.zen]
 base_url = "https://opencode.ai/zen/v1"
-request_error_phrases = ["fewer max_tokens", "your max_tokens is too high"]
-quota_phrases = ["plan limit reached", "top up your balance", "free-models-per-day"]
-rate_limit_phrases = ["slow down"]
+classification_preset = "zen-free"
+quota_phrases = ["plan limit reached"]
 ```
 
-- Each list holds at most 16 unique phrases of 3 to 120 non-control characters. A bad list is a config error naming the upstream and phrase.
-- Matching is case-insensitive against a substring of the first 64 KiB of the body; configured phrases extend, never replace, the built-ins.
+| Preset | Added quota phrases |
+| --- | --- |
+| `zen-free` | `free usage limit`, `subscribe to go` |
+| `openrouter-free` | `free usage limit`, `free-models-per-day` |
+
+- Presets are named examples, never inferred from an upstream name or a response. Unset means no extra phrases; free-tier wording is not built in, and an unknown name is a config error.
+- Each explicit list holds at most 16 unique phrases of 3 to 120 non-control characters. A bad list is a config error naming the upstream and phrase.
+- Matching is case-insensitive against a substring of the first 64 KiB of the body; explicit phrases extend, never replace, the built-ins and the preset.
 - `request_error_phrases` apply to `400`, `402` and `413` only: the response is relayed and the key stays healthy. Built-ins: `fewer max_tokens`, `can only afford`.
-- `quota_phrases` cool the whole key, like a quota `429`. Built-ins: `credit balance is too low` on `400` and the four `429` phrases in the table. A configured `402` quota phrase also cools the whole key.
+- `quota_phrases` cool the whole key, like a quota `429`. Built-ins: `credit balance is too low` on `400` and `usage exceeded`, `quota` and `insufficient` on `429`. A configured or preset `402` quota phrase also cools the whole key.
 - `rate_limit_phrases` cool the `(route, model)` scope. A match on `400`, `402` or `413` classifies the response as `rate_limited` when no request-size or quota phrase matched. Built-in: `rate limit` on 5xx.
 - Overlapping lists resolve in order: request error, then quota, then rate limit.
 
@@ -225,7 +230,7 @@ Replaying a non-idempotent request could duplicate a side effect, so Reiki does 
 | `reiki keys --json` | Adds a `scopes` array for keys with cooling combinations. |
 | `/v1/status` (admin) | `keys[].state` is `available`, `cooling` or `out_of_rotation`, plus cooldown fields, failure count, last status and scopes. |
 | `reiki top` | Live view of cooldowns and failures. |
-| `/v1/metrics` | `reiki_cooldowns_total{key,class,scope}` and `reiki_failovers_total{stream,key,class}`; needs the metrics plugin. |
+| `/v1/metrics` | `reiki_cooldowns_total{key,class,scope}` and `reiki_failovers_total{stream,key,class}`; a `request_error` counts on every refusal, including the last key. Needs the metrics plugin. |
 | Log | `upstream key failed`, `request needs more than this key can afford, trying the next key`, `falling back`, `key refused this request, trying the next key`, `not replaying a non-idempotent request`. |
 
 For a `503` that does not clear, check the log for `upstream key failed` and whether the key shows as `disabled`. See [monitoring](monitoring.md), [top](top.md) and [troubleshooting](troubleshooting.md).

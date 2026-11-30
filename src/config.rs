@@ -7,6 +7,7 @@ use serde::Deserialize;
 use reiki_health::safe_label_problem;
 
 use crate::chain::Strategy;
+use crate::classify::{PhraseLists, classification_preset};
 use crate::proxy::PASSTHROUGH_STREAM;
 use crate::quota::Reset;
 use crate::shaper::bucket;
@@ -771,6 +772,9 @@ pub struct Upstream {
     /// Extra body phrases for an exhausted key. These cool the whole key, even on a 402.
     #[serde(default)]
     pub quota_phrases: Vec<String>,
+    /// Optional named bundle of extra phrases; no name is inferred from the upstream.
+    #[serde(default)]
+    pub classification_preset: Option<String>,
     /// Extra body phrases for a scoped rate limit.
     #[serde(default)]
     pub rate_limit_phrases: Vec<String>,
@@ -808,6 +812,27 @@ pub struct Upstream {
     /// Outbound shaping for this upstream; absent means no shaping.
     #[serde(default)]
     pub limits: Option<LimitsConfig>,
+}
+
+impl Upstream {
+    /// The preset's phrases first, then this upstream's own; both extend the built-in rules.
+    pub fn classification_phrases(&self) -> PhraseLists {
+        let preset = self
+            .classification_preset
+            .as_deref()
+            .and_then(|name| classification_preset(name).ok());
+        let quota = preset
+            .into_iter()
+            .flat_map(|preset| preset.quota.iter().copied())
+            .chain(self.quota_phrases.iter().map(String::as_str))
+            .map(str::to_owned)
+            .collect();
+        PhraseLists {
+            request_error: self.request_error_phrases.clone(),
+            quota,
+            rate_limit: self.rate_limit_phrases.clone(),
+        }
+    }
 }
 
 /// `[upstream.NAME.limits]`: outbound shaping. Every field is optional; an explicit zero means unlimited, even over a preset value.
@@ -1914,6 +1939,14 @@ impl Config {
                         reason,
                     });
                 }
+            }
+            if let Some(preset) = &upstream.classification_preset
+                && let Err(reason) = classification_preset(preset)
+            {
+                return Err(ConfigError::BadUpstream {
+                    upstream: name.clone(),
+                    reason,
+                });
             }
             if let Some(reason) = credential_problem(&upstream.auth_header, &upstream.auth_format) {
                 return Err(ConfigError::BadUpstream {
@@ -4756,6 +4789,48 @@ socket = "/run/forwarder.sock"
             assert!(error.contains(field), "{field}: {error}");
             assert!(error.contains("16"), "{field}: {error}");
         }
+    }
+
+    #[test]
+    fn classification_presets_are_opt_in_and_validated() {
+        let preset_config = |name: &str| {
+            base("").replace(
+                "[upstream.zen]\nbase_url = \"https://opencode.ai/zen/v1\"",
+                &format!(
+                    "[upstream.zen]\nbase_url = \"https://opencode.ai/zen/v1\"\nclassification_preset = \"{name}\""
+                ),
+            )
+        };
+        for name in crate::classify::classification_preset_names() {
+            let config = Config::parse(&preset_config(name)).unwrap();
+            assert_eq!(
+                config.upstream["zen"].classification_preset.as_deref(),
+                Some(name)
+            );
+            let phrases = config.upstream["zen"].classification_phrases();
+            assert!(
+                phrases
+                    .quota
+                    .iter()
+                    .any(|phrase| phrase == "free usage limit")
+            );
+        }
+        let plain = Config::parse(&base("")).unwrap();
+        assert!(plain.upstream["zen"].classification_preset.is_none());
+        assert!(
+            plain.upstream["zen"]
+                .classification_phrases()
+                .quota
+                .is_empty()
+        );
+
+        let error = Config::parse(&preset_config("nope"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown classification preset `nope`"),
+            "{error}"
+        );
     }
 
     const HASH_SA_TOKEN: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";

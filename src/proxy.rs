@@ -18,7 +18,7 @@ use crate::auth::{
     strip_query_key,
 };
 use crate::chain::{Chain, KeyState, Policy, SavedHealth, Scope, scope_route};
-use crate::classify::{Classification, ExtraPhrases, FailureClass, Outcome, classify_with};
+use crate::classify::{Classification, FailureClass, Outcome, classify_with};
 use crate::config::{Config, DEFAULT_SCOPE_ESCALATE_AFTER, PeersConfig, StreamConfig};
 use crate::failures::FailureAction;
 use crate::forward::Forwarder;
@@ -2451,11 +2451,8 @@ async fn forward(app: &App, fwd: Forward<'_>, body: Bytes) -> Result<Response, B
                 quota_phrase_matched: false,
             }
         } else {
-            let extra = ExtraPhrases {
-                request_error: &upstream.request_error_phrases,
-                quota: &upstream.quota_phrases,
-                rate_limit: &upstream.rate_limit_phrases,
-            };
+            let phrases = upstream.classification_phrases();
+            let extra = phrases.extra();
             classify_with(
                 status.as_u16(),
                 retry_after.as_deref(),
@@ -2557,7 +2554,13 @@ async fn forward(app: &App, fwd: Forward<'_>, body: Bytes) -> Result<Response, B
                 );
                 skip.push(key_name.clone());
                 last_refusal = Some((key_name.clone(), status, response_headers, snippet));
-                pending_failover = Some((key_name, FailureKind::RequestError));
+                // Count each request-size failure when it is seen: the last key has no next
+                // key to trigger the pending failover event, but still failed this request.
+                app.plugins().on_event(&Event::Failover {
+                    stream,
+                    key: &key_name,
+                    kind: FailureKind::RequestError,
+                });
             }
             Outcome::KeyFailure(FailureClass::QuotaExhausted) if confirming => {
                 // The key stays in rotation: the next pass picks it again and only a repeat is recorded.
@@ -2707,11 +2710,8 @@ async fn observe_passthrough(
             .map(str::to_owned);
         let (snippet, _read_error, response) = response.peek_body(MAX_ERROR_BODY).await;
         let snippet = String::from_utf8_lossy(&snippet);
-        let extra = ExtraPhrases {
-            request_error: &upstream.request_error_phrases,
-            quota: &upstream.quota_phrases,
-            rate_limit: &upstream.rate_limit_phrases,
-        };
+        let phrases = upstream.classification_phrases();
+        let extra = phrases.extra();
         (
             classify_with(
                 status.as_u16(),
@@ -5283,6 +5283,21 @@ mod tests {
         assert_eq!(rows[0].class, FailureKind::RequestError.label());
         assert_eq!(rows[0].status, Some(400));
         assert!(!rows[0].cooled);
+    }
+
+    #[tokio::test]
+    async fn a_classification_preset_turns_free_usage_429_into_a_quota_failure() {
+        let rig = ProxyRig::new("classification_preset = \"zen-free\"\n").await;
+        let body =
+            r#"{"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}"#;
+        rig.script("up-a", 429, body);
+
+        let response = rig.post().send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(rig.keys_called(), ["up-a", "up-b"]);
+        assert_eq!(cooling(&rig.app, "a"), Some(FailureClass::QuotaExhausted));
+        let rows = rig.app.failures().snapshot(10, Some("a"), None);
+        assert_eq!(rows[0].class, FailureClass::QuotaExhausted.name());
     }
 
     #[tokio::test]

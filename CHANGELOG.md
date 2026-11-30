@@ -8,6 +8,7 @@
 - Failure rows carry `action` (`cooldown`, `rotate`, `pass-through`) and 200-byte snippets; `/v1/failures` and `reiki failures` accept `?stream=`, `reiki top` shows `action`, and `/v1/metrics` gains `reiki_failure_ring_entries` and `reiki_failure_ring_dropped_total`. Query `limit` stays capped at 64.
 - `docs/provider-health.md` and generated `docs/provider-health.openapi.json` describe the peer `/v1/health` contract; `host` and `sessions` are optional extensions, off by default.
 - Full-surface OpenAPI golden and `scripts/openapi-diff.py` report removed, renamed, retyped, newly required and constraint-changed fields.
+- `[upstream.NAME] classification_preset` selects the optional `zen-free` or `openrouter-free` phrase bundle.
 
 ### Changed
 
@@ -26,6 +27,11 @@
 - **Breaking:** the `metrics` plugin's admin usage route moved from `/v1/usage` to `/v1/usage/streams`; the client listener's self-service `/v1/usage` is unchanged.
 - **Breaking:** published peer health arrays are bounded at 64 upstreams, 256 keys per upstream, 256 observed entries, 4 host disks and 256 session streams. Each array has a matching `*_truncated` flag and an OpenAPI `maxItems`; readers must use field presence rather than assuming unbounded arrays.
 - Update dashboards, scripts and fleet consumers for renamed wire fields, error envelopes and the admin usage route.
+- **Breaking:** free-tier quota wording is no longer built in; select a classification preset or list the phrases.
+
+### Fixed
+
+- A request-size 402 on the last key now counts in `reiki_failovers_total` with `class="request_error"`.
 
 ### Removed
 

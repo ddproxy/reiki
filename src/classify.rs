@@ -6,12 +6,7 @@ const MAX_CLASSIFY_BODY: usize = 64 * 1024;
 // One place for the built-in phrases, so the failover table and the classifier cannot drift.
 const BUILTIN_REQUEST_ERROR_PHRASES: &[&str] = &["fewer max_tokens", "can only afford"];
 const BUILTIN_QUOTA_400_PHRASES: &[&str] = &["credit balance is too low"];
-const BUILTIN_QUOTA_429_PHRASES: &[&str] = &[
-    "usage exceeded",
-    "quota",
-    "free usage limit",
-    "insufficient",
-];
+const BUILTIN_QUOTA_429_PHRASES: &[&str] = &["usage exceeded", "quota", "insufficient"];
 const BUILTIN_RATE_LIMIT_PHRASES: &[&str] = &["rate limit"];
 const BUILTIN_INVALID_CREDENTIAL_PHRASES: &[&str] = &[
     "invalid api key",
@@ -37,6 +32,41 @@ const BUILTIN_ACCESS_DISABLED_PHRASES: &[&str] =
 const BUILTIN_ACCESS_DISABLED_5XX_PHRASES: &[&str] =
     &["model access is disabled", "access is disabled"];
 const BUILTIN_EDGE_BLOCK_PHRASES: &[&str] = &["error code: 10"];
+
+/// An opt-in bundle of vendor wording. The name is an opaque key, never inferred from an
+/// upstream name, a credential or a response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassificationPreset {
+    pub quota: &'static [&'static str],
+}
+
+/// Example phrase bundles. They are data, not provider detection, and stay off by default.
+pub const EXAMPLE_CLASSIFICATION_PRESETS: [(&str, ClassificationPreset); 2] = [
+    (
+        "zen-free",
+        ClassificationPreset {
+            quota: &["free usage limit", "subscribe to go"],
+        },
+    ),
+    (
+        "openrouter-free",
+        ClassificationPreset {
+            quota: &["free usage limit", "free-models-per-day"],
+        },
+    ),
+];
+
+pub fn classification_preset(name: &str) -> Result<ClassificationPreset, String> {
+    EXAMPLE_CLASSIFICATION_PRESETS
+        .iter()
+        .find(|(known, _)| *known == name)
+        .map(|(_, preset)| *preset)
+        .ok_or_else(|| format!("unknown classification preset `{name}`"))
+}
+
+pub fn classification_preset_names() -> impl Iterator<Item = &'static str> {
+    EXAMPLE_CLASSIFICATION_PRESETS.iter().map(|(name, _)| *name)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureClass {
@@ -211,6 +241,24 @@ pub struct ExtraPhrases<'a> {
     pub request_error: &'a [String],
     pub quota: &'a [String],
     pub rate_limit: &'a [String],
+}
+
+/// Owned copies of one upstream's preset and configured phrases.
+#[derive(Debug, Clone, Default)]
+pub struct PhraseLists {
+    pub request_error: Vec<String>,
+    pub quota: Vec<String>,
+    pub rate_limit: Vec<String>,
+}
+
+impl PhraseLists {
+    pub fn extra(&self) -> ExtraPhrases<'_> {
+        ExtraPhrases {
+            request_error: &self.request_error,
+            quota: &self.quota,
+            rate_limit: &self.rate_limit,
+        }
+    }
 }
 
 /// The class and whether a configured quota phrase chose it, which decides the cooldown scope.
@@ -444,13 +492,20 @@ mod tests {
     }
 
     #[test]
-    fn a_free_usage_limit_is_quota_not_rate_limit() {
+    fn a_free_usage_limit_is_rate_limited_without_a_preset() {
         let body =
             r#"{"error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}"#;
         assert_eq!(
             classify(429, Some("60"), body),
-            Outcome::KeyFailure(FailureClass::QuotaExhausted)
+            Outcome::KeyFailure(FailureClass::RateLimited(Some(Duration::from_secs(60))))
         );
+        for name in classification_preset_names() {
+            assert_eq!(
+                classify_preset(name, 429, Some("60"), body),
+                Outcome::KeyFailure(FailureClass::QuotaExhausted),
+                "preset {name}"
+            );
+        }
     }
 
     #[test]
@@ -690,6 +745,27 @@ mod tests {
         );
     }
 
+    fn classify_preset(name: &str, status: u16, retry_after: Option<&str>, body: &str) -> Outcome {
+        let preset = classification_preset(name).unwrap();
+        let quota = preset
+            .quota
+            .iter()
+            .map(|phrase| (*phrase).to_owned())
+            .collect::<Vec<_>>();
+        classify_with(
+            status,
+            retry_after,
+            body,
+            UNIX_EPOCH,
+            &ExtraPhrases {
+                request_error: &[],
+                quota: &quota,
+                rate_limit: &[],
+            },
+        )
+        .outcome
+    }
+
     fn classify_phrases(
         status: u16,
         retry_after: Option<&str>,
@@ -781,7 +857,7 @@ mod tests {
             Outcome::KeyFailure(FailureClass::QuotaExhausted)
         );
         assert_eq!(
-            classify_phrases(429, None, "free usage limit", &[], extra, &[]).outcome,
+            classify_phrases(429, None, "usage exceeded", &[], extra, &[]).outcome,
             Outcome::KeyFailure(FailureClass::QuotaExhausted)
         );
         assert_eq!(

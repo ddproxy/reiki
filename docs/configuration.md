@@ -211,6 +211,7 @@ One provider endpoint. Keys and streams refer to it by `NAME`; see [providers](p
 | `confirm_quota` | bool | `false` | Re-send a quota 429 once on the same key after 3 seconds before cooling it. |
 | `request_error_phrases` | array of strings | `[]` | Extra 400/402/413 body phrases that pass through without changing the key. See [failover](failover.md). |
 | `quota_phrases` | array of strings | `[]` | Extra body phrases that cool the whole key as quota exhaustion. |
+| `classification_preset` | string | unset | `zen-free` or `openrouter-free` phrase bundle; see [failover](failover.md). |
 | `rate_limit_phrases` | array of strings | `[]` | Extra body phrases that cool the route and model as a rate limit. |
 | `scope_escalate_after` | integer | `3` | Cool the whole key when this many models cool and another failure arrives; 2 to 16. |
 | `hold_unauthorized` | bool | `false` | Delay disabling the first 401 key until a later key serves the same request. |

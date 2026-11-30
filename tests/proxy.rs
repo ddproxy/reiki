@@ -793,6 +793,26 @@ async fn a_request_size_402_from_every_key_is_returned_unchanged() {
     assert_eq!(rows.len(), 2, "the failure ring must have two entries");
     assert!(rows.iter().all(|row| row["class"] == "request_error"));
     assert!(rows.iter().all(|row| row["cooled"] == false));
+
+    let admin = h.admin.as_ref().unwrap();
+    let metrics = h
+        .client
+        .get(format!("{admin}/v1/metrics"))
+        .bearer_auth("admin-secret")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for key in ["a", "b"] {
+        assert!(
+            metrics.contains(&format!(
+                "reiki_failovers_total{{stream=\"client-a\",key=\"{key}\",class=\"request_error\"}} 1"
+            )),
+            "metrics were {metrics}"
+        );
+    }
 }
 
 #[tokio::test]

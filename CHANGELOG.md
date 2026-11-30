@@ -12,6 +12,7 @@
 
 ### Changed
 
+- Streamed key scrubbing indexes forms by their first two bytes, so a large body no longer walks every form at every offset.
 - Public-repo hygiene: documentation IPs and neutral upstream names in examples and tests; `make hygiene` rejects internal hostnames with allowlisted exceptions.
 - Reiki probes state and log directories before binding; `[gateway] on_store_error = "closed"` exits on a state probe failure, `"open"` warns, and a log probe failure disables the log file for the run.
 - Reader/wire documents ignore unknown fields and key states; mutations, config and state stay strict.

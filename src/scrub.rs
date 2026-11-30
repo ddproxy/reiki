@@ -366,6 +366,11 @@ fn base64_forms(raw: &[u8], forms: &mut Vec<Vec<u8>>, budget: usize) {
 
 pub struct StreamScrubber {
     secrets: Vec<Vec<u8>>,
+    /// Form indices grouped by first byte. A chunk without one of those byte pairs never walks
+    /// the form list, which keeps a large body's scrub time close to a single pass over the bytes.
+    by_first: Vec<Vec<usize>>,
+    /// Which second bytes follow each first byte in some form.
+    second_bits: [[u64; 4]; 256],
     /// Reversed proper prefixes of every form, so a walk from the end of a chunk finds the
     /// longest possible partial secret without scanning the whole form list per chunk.
     prefixes: PrefixTrie,
@@ -470,8 +475,20 @@ impl StreamScrubber {
             return None;
         }
         let prefixes = PrefixTrie::new(&secrets);
+        let mut by_first = vec![Vec::new(); 256];
+        let mut second_bits = [[0; 4]; 256];
+        for (index, form) in secrets.iter().enumerate() {
+            if let Some(&first) = form.first() {
+                by_first[usize::from(first)].push(index);
+                if let Some(&second) = form.get(1) {
+                    second_bits[usize::from(first)][usize::from(second) / 64] |= 1 << (second % 64);
+                }
+            }
+        }
         Some(Self {
             secrets,
+            by_first,
+            second_bits,
             prefixes,
             carry: Vec::new(),
         })
@@ -481,8 +498,33 @@ impl StreamScrubber {
     pub fn feed(&mut self, chunk: &[u8], last: bool) -> Bytes {
         let mut data = std::mem::take(&mut self.carry);
         data.extend_from_slice(chunk);
-        for secret in &self.secrets {
-            blank(&mut data, secret);
+        let mut i = 0;
+        while i + 1 < data.len() {
+            let first = usize::from(data[i]);
+            let second = data[i + 1];
+            if self.second_bits[first][usize::from(second) / 64] & (1 << (second % 64)) == 0 {
+                i += 1;
+                continue;
+            }
+            let mut found = 0;
+            // Forms are longest first, so the first match at this byte is the one the
+            // unindexed scan would have written.
+            for &index in &self.by_first[first] {
+                let form = &self.secrets[index];
+                if data[i..].starts_with(form) {
+                    found = form.len();
+                    break;
+                }
+            }
+            if found > 0 {
+                let end = i + found;
+                data[i..end].fill(b'*');
+                data[i] = b'[';
+                data[end - 1] = b']';
+                i = end;
+            } else {
+                i += 1;
+            }
         }
         if !last {
             let keep = self.partial_suffix(&data);
@@ -960,5 +1002,175 @@ mod tests {
     #[test]
     fn short_secrets_are_ignored() {
         assert!(StreamScrubber::new(&["short", ""]).is_none());
+    }
+
+    #[test]
+    fn the_indexed_scan_matches_scanning_every_form() {
+        let key = synthetic_key();
+        let all = forms(&[&key]);
+        let mut scrubber = StreamScrubber::new(&[&key]).unwrap();
+        let mut state = 0x9e37_79b9_u64;
+        let alphabet = b"skq7b2-%\\u0129abcdefXYZ\" /";
+        for length in [0, 1, 7, 31, 128, 1024] {
+            for _ in 0..40 {
+                let mut data = Vec::with_capacity(length);
+                for _ in 0..length {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    data.push(alphabet[(state >> 33) as usize % alphabet.len()]);
+                }
+                let mut expected = data.clone();
+                for form in &all {
+                    blank(&mut expected, form);
+                }
+                assert_eq!(&scrubber.feed(&data, true)[..], expected.as_slice());
+            }
+        }
+    }
+
+    /// Key-shaped text is assembled here so no credential literal sits in the source.
+    fn synthetic_key() -> String {
+        format!("sk-{}-{}", "q7b2", "q7b2".repeat(5))
+    }
+
+    fn alnum_escaped(key: &str) -> String {
+        key.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    format!("\\u{:04x}", c as u32)
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect()
+    }
+
+    fn unreserved_percent(key: &str) -> String {
+        key.bytes()
+            .map(|b| {
+                if is_unreserved(b) {
+                    format!("%{b:02X}")
+                } else {
+                    char::from(b).to_string()
+                }
+            })
+            .collect()
+    }
+
+    fn aligned_at(key: &str, offset: usize, alphabet: &[u8; 64]) -> String {
+        let total = offset + key.len();
+        let start = offset + 1;
+        let end = total / 3 * 4
+            + match total % 3 {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                _ => unreachable!(),
+            };
+        let mut data = vec![0; offset];
+        data.extend_from_slice(key.as_bytes());
+        base64(&data, alphabet, false)[start..end].to_string()
+    }
+
+    /// A form is blanked as a whole, at every cut, and across more than one boundary.
+    fn assert_every_cut(key: &str, form: &str) {
+        let body = format!("x\"{form}\"y");
+        for cut in 0..=body.len() {
+            let (a, b) = body.as_bytes().split_at(cut);
+            let out = run_with_key(key, &[a, b]);
+            assert_eq!(out.len(), body.len(), "cut {cut}");
+            assert_eq!(
+                out,
+                format!("x\"[{}]\"y", "*".repeat(form.len() - 2)),
+                "cut {cut}"
+            );
+        }
+        let third = form.len() / 3;
+        let (a, rest) = form.as_bytes().split_at(third);
+        let (b, c) = rest.split_at(third);
+        assert_eq!(
+            run_with_key(key, &[a, b, c]),
+            format!("[{}]", "*".repeat(form.len() - 2))
+        );
+    }
+
+    fn run_with_key(key: &str, chunks: &[&[u8]]) -> String {
+        let mut scrubber = StreamScrubber::new(&[key]).unwrap();
+        let mut out = Vec::new();
+        for chunk in chunks {
+            out.extend_from_slice(&scrubber.feed(chunk, false));
+        }
+        out.extend_from_slice(&scrubber.feed(&[], true));
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn alphanumeric_unicode_escapes_of_a_generated_key_are_scrubbed_across_chunks() {
+        let key = synthetic_key();
+        assert_every_cut(&key, &alnum_escaped(&key));
+    }
+
+    #[test]
+    fn percent_encoded_unreserved_bytes_of_a_generated_key_are_scrubbed_across_chunks() {
+        let key = synthetic_key();
+        assert_every_cut(&key, &unreserved_percent(&key));
+    }
+
+    #[test]
+    fn both_base64_alignments_of_a_generated_key_are_scrubbed_across_chunks() {
+        let key = synthetic_key();
+        for alphabet in [B64_STD, B64_URL] {
+            for offset in [1, 2] {
+                assert_every_cut(&key, &aligned_at(&key, offset, alphabet));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "timing benchmark"]
+    fn scrubbing_a_large_body_stays_within_a_bounded_slowdown() {
+        use std::time::Instant;
+
+        let key = synthetic_key();
+        let mut body = String::new();
+        while body.len() < 1024 * 1024 {
+            body.push_str("data: {\"id\":\"abc12345\"}\n\n");
+        }
+        let rounds = 5;
+        // The same single pass with no forms is the baseline: it isolates the cost of the
+        // encoded form list from the cost of copying and holding back a streamed body.
+        let mut empty = StreamScrubber {
+            secrets: Vec::new(),
+            by_first: vec![Vec::new(); 256],
+            second_bits: [[0; 4]; 256],
+            prefixes: PrefixTrie::new(&[]),
+            carry: Vec::new(),
+        };
+        let _ = empty.feed(body.as_bytes(), true);
+        let baseline = Instant::now();
+        for _ in 0..rounds {
+            let out = empty.feed(body.as_bytes(), true);
+            assert_eq!(out.len(), body.len());
+        }
+        let baseline = baseline.elapsed();
+
+        let mut scrubber = StreamScrubber::new(&[&key]).unwrap();
+        let _ = scrubber.feed(body.as_bytes(), true);
+        let scrub = Instant::now();
+        for _ in 0..rounds {
+            let out = scrubber.feed(body.as_bytes(), true);
+            assert_eq!(out.len(), body.len());
+        }
+        let scrub = scrub.elapsed();
+
+        let bytes_per_sec = |elapsed: std::time::Duration| {
+            (body.len() * rounds) as f64 / elapsed.as_secs_f64() / (1024.0 * 1024.0)
+        };
+        let ratio = scrub.as_secs_f64() / baseline.as_secs_f64();
+        eprintln!(
+            "scrub: {:.0} MiB/s, no forms: {:.0} MiB/s, slowdown: {ratio:.1}x",
+            bytes_per_sec(scrub),
+            bytes_per_sec(baseline)
+        );
+        assert!(ratio <= 4.0, "scrubbing slowdown: {ratio:.1}x");
     }
 }

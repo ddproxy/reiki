@@ -215,25 +215,6 @@ impl<'a> LineCursor<'a> {
     }
 }
 
-/// Escapes `text` for a JSON string.
-fn json_string(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 /// The `reiki scan` command. Findings go to stdout, one per line, and a summary goes to stderr.
 /// Returns the exit code: 0 for none, 1 for findings, 2 for a usage or read error.
 pub fn run(
@@ -289,7 +270,7 @@ pub fn run(
                 writeln!(
                     out,
                     "{{\"file\":{},\"line\":{line},\"col\":{col},\"plugin\":\"{}\",\"kind\":\"{}\"}}",
-                    json_string(name),
+                    serde_json::to_string(name).unwrap(),
                     f.plugin,
                     f.kind
                 )

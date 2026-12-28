@@ -552,9 +552,8 @@ async fn status(
             })
             .collect::<Vec<_>>(),
     )
-    .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()))
-    .to_string();
-    let log = format!(r#"{{"write_errors":{}}}"#, app.file_write_errors());
+    .unwrap_or_else(|_| serde_json::Value::Array(Vec::new()));
+    let log = serde_json::json!({"write_errors": app.file_write_errors()}).to_string();
     let plugin_fields: Vec<(String, String)> = app
         .plugins()
         .status_fragments()
@@ -573,7 +572,7 @@ async fn status(
     }
     fields.push(("config", &config));
     fields.push(("observed", &observed));
-    let peers_status = format!(r#"{{"tls_ca":{peer_ca}}}"#);
+    let peers_status = serde_json::json!({"tls_ca": peer_ca}).to_string();
     fields.push(("peers", &peers_status));
     if let Some(intercept) = &intercept {
         fields.push(("intercept", intercept));
@@ -789,7 +788,7 @@ async fn enable_key(
         text_response(
             StatusCode::OK,
             "application/json",
-            format!("{{\"key\":{}}}", json_string(&key)),
+            format!("{{\"key\":{}}}", serde_json::to_string(&key).unwrap()),
         )
     } else {
         audit_mutation("keys_enable", class, actor.as_deref(), "unknown_key");
@@ -1343,7 +1342,7 @@ fn merge_status_objects(body: &str, fields: &[(&str, &str)]) -> Option<String> {
             return None;
         }
         out.push(',');
-        out.push_str(&json_string(name));
+        out.push_str(&serde_json::to_string(name).unwrap());
         out.push(':');
         out.push_str(fragment.trim());
     }
@@ -1389,9 +1388,9 @@ fn build_status(
             out.push(',');
         }
         out.push_str("{\"name\":");
-        out.push_str(&json_string(name));
+        out.push_str(&serde_json::to_string(name).unwrap());
         out.push_str(",\"upstream\":");
-        out.push_str(&json_string(&key.upstream));
+        out.push_str(&serde_json::to_string(&key.upstream).unwrap());
         out.push_str(",\"consecutive_failures\":");
         out.push_str(&health.consecutive_failures(name).to_string());
         out.push_str(",\"last_status_code\":");
@@ -1420,9 +1419,9 @@ fn build_status(
                 out.push(',');
             }
             out.push_str("{\"route\":");
-            out.push_str(&json_string(&cooling.scope.route));
+            out.push_str(&serde_json::to_string(&cooling.scope.route).unwrap());
             out.push_str(",\"model\":");
-            out.push_str(&json_string(&cooling.scope.model));
+            out.push_str(&serde_json::to_string(&cooling.scope.model).unwrap());
             out.push_str(",\"cooldown_seconds\":");
             let secs =
                 cooling.remaining.as_secs() + u64::from(cooling.remaining.subsec_nanos() > 0);
@@ -1447,7 +1446,7 @@ fn build_status(
                 .and_then(|guard| guard.current().map(str::to_owned))
         });
         out.push_str("{\"name\":");
-        out.push_str(&json_string(name));
+        out.push_str(&serde_json::to_string(name).unwrap());
         out.push_str(",\"strategy\":\"");
         out.push_str(match stream.strategy {
             StrategyConfig::Sticky => "sticky",
@@ -1458,11 +1457,11 @@ fn build_status(
             if chain_index > 0 {
                 out.push(',');
             }
-            out.push_str(&json_string(key));
+            out.push_str(&serde_json::to_string(key).unwrap());
         }
         out.push_str("],\"current_key\":");
         match &current {
-            Some(key) => out.push_str(&json_string(key)),
+            Some(key) => out.push_str(&serde_json::to_string(key).unwrap()),
             None => out.push_str("null"),
         }
         out.push_str(",\"limits\":{");
@@ -1489,7 +1488,7 @@ fn build_status(
             if index > 0 {
                 out.push(',');
             }
-            out.push_str(&json_string(field));
+            out.push_str(&serde_json::to_string(field).unwrap());
             out.push(':');
             match value {
                 Some(value) => out.push_str(&value.to_string()),
@@ -1500,7 +1499,7 @@ fn build_status(
             && let Some(zone) = &limits.period_zone
         {
             out.push_str(",\"period_zone\":");
-            out.push_str(&json_string(zone));
+            out.push_str(&serde_json::to_string(zone).unwrap());
         }
         out.push_str("},\"usage\":{");
         let usage = gateway.stream_state(name);
@@ -1516,26 +1515,6 @@ fn build_status(
         out.push('}');
     }
     out.push_str("]}");
-    out
-}
-
-fn json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
     out
 }
 
@@ -2414,14 +2393,5 @@ mod tests {
             status["peers"]["tls_ca"][0]["ca_not_after_at"],
             "2033-05-19T03:33:20Z"
         );
-    }
-
-    #[test]
-    fn json_string_escapes_control_characters() {
-        assert_eq!(json_string("plain"), "\"plain\"");
-        assert_eq!(json_string("a\"b"), "\"a\\\"b\"");
-        assert_eq!(json_string("a\\b"), "\"a\\\\b\"");
-        assert_eq!(json_string("line\nbreak"), "\"line\\nbreak\"");
-        assert_eq!(json_string("\u{1}"), "\"\\u0001\"");
     }
 }

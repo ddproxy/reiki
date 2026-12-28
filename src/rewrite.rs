@@ -167,7 +167,7 @@ fn rewrite(body: &[u8], aliases: &BTreeMap<String, String>, drop: &[String]) -> 
                 };
                 if let Some(mapped) = mapped {
                     changed = true;
-                    return Action::Replace(json_string(mapped));
+                    return Action::Replace(serde_json::to_vec(mapped).unwrap());
                 }
             }
             Action::Keep
@@ -321,26 +321,6 @@ fn skip_ws(body: &[u8], mut i: usize) -> usize {
         i += 1;
     }
     i
-}
-
-fn json_string(value: &str) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len() + 2);
-    out.push(b'"');
-    for &byte in value.as_bytes() {
-        match byte {
-            b'"' => out.extend_from_slice(b"\\\""),
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            0x08 => out.extend_from_slice(b"\\b"),
-            0x0c => out.extend_from_slice(b"\\f"),
-            b'\n' => out.extend_from_slice(b"\\n"),
-            b'\r' => out.extend_from_slice(b"\\r"),
-            b'\t' => out.extend_from_slice(b"\\t"),
-            b if b < 0x20 => out.extend_from_slice(format!("\\u{b:04x}").as_bytes()),
-            b => out.push(b),
-        }
-    }
-    out.push(b'"');
-    out
 }
 
 #[cfg(test)]

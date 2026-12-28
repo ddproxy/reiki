@@ -1405,23 +1405,6 @@ fn json_error(status: StatusCode, kind: &str, message: &str) -> Response {
     response
 }
 
-/// Escapes text for use inside a JSON string literal.
-pub(crate) fn json_escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 fn rate_limited_response(wait: Duration) -> Response {
     let mut response = json_error(
         StatusCode::TOO_MANY_REQUESTS,
@@ -3792,22 +3775,6 @@ mod tests {
     use super::*;
     use crate::plugins::Registration;
     use reiki_plugin::{ChunkCtx, Plugin};
-
-    #[test]
-    fn json_escape_produces_text_a_json_parser_gives_back_unchanged() {
-        for text in [
-            "plain",
-            "quote \" and backslash \\ and slash /",
-            "line\nbreak\r\ttab",
-            "control \u{1} \u{1f} end",
-            "unicode é — 日本",
-            "",
-        ] {
-            let wrapped = format!("\"{}\"", json_escape(text));
-            let parsed: String = serde_json::from_str(&wrapped).unwrap();
-            assert_eq!(parsed, text, "{wrapped}");
-        }
-    }
 
     #[test]
     fn prefixes_match_on_whole_segments() {

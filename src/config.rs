@@ -966,7 +966,10 @@ fn phrase_list_problem(field: &str, phrases: &[String]) -> Option<String> {
     }
     let mut seen = std::collections::BTreeSet::new();
     for phrase in phrases {
-        let shown = crate::proxy::json_escape(phrase);
+        let shown = {
+            let json = serde_json::to_string(phrase).unwrap();
+            json[1..json.len() - 1].to_owned()
+        };
         if !(3..=120).contains(&phrase.chars().count()) || phrase.chars().any(char::is_control) {
             return Some(format!(
                 "{field} phrase `{shown}` must be 3 to 120 printable characters"

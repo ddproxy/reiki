@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use reiki_plugin::format_utc;
 
-use crate::proxy::{App, json_escape};
+use crate::proxy::App;
 
 /// The outcome of a successful reload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,12 +75,7 @@ pub fn error_json(error: &str) -> String {
 }
 
 fn json_list(items: &[String]) -> String {
-    let inner = items
-        .iter()
-        .map(|i| format!("\"{}\"", json_escape(i)))
-        .collect::<Vec<_>>()
-        .join(",");
-    format!("[{inner}]")
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".to_owned())
 }
 
 struct Last {
@@ -139,9 +134,9 @@ impl ReloadState {
                         error.as_str()
                     };
                     format!(
-                        "{{\"ok\":false,\"at\":\"{}\",\"error\":\"{}\"}}",
+                        "{{\"ok\":false,\"at\":\"{}\",\"error\":{}}}",
                         rfc3339(last.at),
-                        json_escape(shown)
+                        serde_json::to_string(shown).unwrap()
                     )
                 }
             },

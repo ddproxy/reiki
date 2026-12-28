@@ -936,7 +936,7 @@ pub fn usage_view(
         first = false;
         emitted += 1;
         out.push_str("{\"name\":");
-        out.push_str(&json_string(name));
+        out.push_str(&serde_json::to_string(name).unwrap());
         out.push_str(",\"requests\":");
         out.push_str(&state.requests_total.to_string());
         out.push_str(",\"tokens\":");
@@ -962,23 +962,6 @@ pub fn usage_view(
         "false"
     });
     out.push('}');
-    out
-}
-
-fn json_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out.push('"');
     out
 }
 

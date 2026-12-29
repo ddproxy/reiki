@@ -265,7 +265,7 @@ mod tests {
 
     fn assert_no_match_text(text: &str, secrets: &[&str]) {
         for secret in secrets {
-            assert!(!text.contains(secret), "matched text leaked: {secret}");
+            assert!(!text.contains(secret), "matched text leaked");
         }
     }
 

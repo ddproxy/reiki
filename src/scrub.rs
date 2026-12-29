@@ -6,8 +6,7 @@
 //! keeps a correct one.
 
 use std::pin::Pin;
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::body::Bytes;
@@ -364,125 +363,122 @@ fn base64_forms(raw: &[u8], forms: &mut Vec<Vec<u8>>, budget: usize) {
     }
 }
 
-pub struct StreamScrubber {
-    secrets: Vec<Vec<u8>>,
-    /// Reversed proper prefixes of every form, so a walk from the end of a chunk finds the
-    /// longest possible partial secret without scanning the whole form list per chunk.
-    prefixes: PrefixTrie,
-    carry: Vec<u8>,
+/// The forms of one secret set and the index over them. Building them costs far more than
+/// feeding a response, so the owner keeps them and every scrubber shares them.
+struct Compiled {
+    /// Longest first, the order they are blanked in.
+    forms: Vec<Vec<u8>>,
+    /// Indices into `forms` in byte order, so a partial form is found by binary search.
+    sorted: Vec<usize>,
+    /// Bytes some form starts with.
+    first: [bool; 256],
+    longest: usize,
 }
 
-/// A trie of reversed prefixes. A node marks the end of a prefix only when an inserted prefix
-/// finishes there: intermediate nodes are just steps toward a longer prefix.
-struct PrefixTrie {
-    /// Index of the first edge leaving each node, or `NO_EDGE` when it has none.
-    heads: Vec<usize>,
-    /// Whether the path to this node is a whole proper prefix of a secret form.
-    terminal: Vec<bool>,
-    edges: Vec<TrieEdge>,
-    /// Counts one step per byte walked, so a test can prove the suffix scan stays linear.
-    #[cfg(test)]
-    suffix_steps: AtomicUsize,
-}
-
-struct TrieEdge {
-    byte: u8,
-    target: usize,
-    next: usize,
-}
-
-const NO_EDGE: usize = usize::MAX;
-
-impl PrefixTrie {
-    fn new(secrets: &[Vec<u8>]) -> Self {
-        let mut trie = Self {
-            heads: vec![NO_EDGE],
-            terminal: vec![false],
-            edges: Vec::new(),
-            #[cfg(test)]
-            suffix_steps: AtomicUsize::new(0),
-        };
-        for secret in secrets {
-            // A full form is blanked before the suffix check. Every shorter prefix is a possible
-            // held-back tail, so each one is inserted in reverse for the backward walk.
-            for len in 1..secret.len() {
-                trie.insert(&secret[..len]);
-            }
+impl Compiled {
+    fn new(forms: Vec<Vec<u8>>) -> Self {
+        let mut sorted: Vec<usize> = (0..forms.len()).collect();
+        sorted.sort_unstable_by(|&a, &b| forms[a].cmp(&forms[b]));
+        let mut first = [false; 256];
+        for byte in forms.iter().filter_map(|form| form.first()) {
+            first[usize::from(*byte)] = true;
         }
-        trie
+        let longest = forms.iter().map(Vec::len).max().unwrap_or(0);
+        Self {
+            forms,
+            sorted,
+            first,
+            longest,
+        }
     }
 
-    /// Inserts a secret prefix in reverse, so the trie can be walked backwards from a chunk end.
-    fn insert(&mut self, prefix: &[u8]) {
-        let mut node = 0;
-        for &byte in prefix.iter().rev() {
-            let mut edge = self.heads[node];
-            while edge != NO_EDGE && self.edges[edge].byte != byte {
-                edge = self.edges[edge].next;
-            }
-            if edge == NO_EDGE {
-                let target = self.heads.len();
-                self.heads.push(NO_EDGE);
-                self.terminal.push(false);
-                let added = self.edges.len();
-                self.edges.push(TrieEdge {
-                    byte,
-                    target,
-                    next: self.heads[node],
-                });
-                self.heads[node] = added;
-                node = target;
-            } else {
-                node = self.edges[edge].target;
-            }
-        }
-        self.terminal[node] = true;
-    }
-
-    /// Length of the longest suffix of `data` that is a proper prefix of a secret form.
+    /// Length of the longest suffix of `data` that is a proper prefix of a form.
     fn longest_suffix(&self, data: &[u8]) -> usize {
-        let mut node = 0;
-        let mut keep = 0;
-        for (length, &byte) in data.iter().rev().enumerate() {
-            #[cfg(test)]
-            self.suffix_steps.fetch_add(1, Ordering::Relaxed);
-            let mut edge = self.heads[node];
-            while edge != NO_EDGE && self.edges[edge].byte != byte {
-                edge = self.edges[edge].next;
-            }
-            if edge == NO_EDGE {
-                break;
-            }
-            node = self.edges[edge].target;
-            if self.terminal[node] {
-                keep = length + 1;
-            }
-        }
-        keep
+        let from = data.len() - data.len().min(self.longest.saturating_sub(1));
+        (from..data.len())
+            .find(|&start| {
+                let tail = &data[start..];
+                if !self.first[usize::from(tail[0])] {
+                    return false;
+                }
+                // Every longer form that starts with `tail` sorts directly after it.
+                let next = self
+                    .sorted
+                    .partition_point(|&i| self.forms[i].as_slice() <= tail);
+                self.sorted
+                    .get(next)
+                    .is_some_and(|&i| self.forms[i].starts_with(tail))
+            })
+            .map_or(0, |start| data.len() - start)
     }
+}
+
+/// The compiled forms of one secret set. Cloning shares them.
+#[derive(Clone)]
+pub struct SharedForms(Option<Arc<Compiled>>);
+
+impl SharedForms {
+    /// Nothing to look for.
+    pub const NONE: Self = Self(None);
+
+    pub fn new(secrets: &[&str]) -> Self {
+        let forms = forms(secrets);
+        Self((!forms.is_empty()).then(|| Arc::new(Compiled::new(forms))))
+    }
+
+    /// Every form, longest first.
+    pub fn as_slice(&self) -> &[Vec<u8>] {
+        self.0.as_ref().map_or(&[], |c| c.forms.as_slice())
+    }
+
+    /// `None` when there is nothing to look for.
+    pub fn scrubber(&self) -> Option<StreamScrubber> {
+        Some(StreamScrubber {
+            compiled: Arc::clone(self.0.as_ref()?),
+            carry: Vec::new(),
+        })
+    }
+
+    /// [`scrub_text`] with forms already built.
+    pub fn scrub_text(&self, text: &str) -> String {
+        let mut data = text.as_bytes().to_vec();
+        for form in self.as_slice() {
+            blank(&mut data, form);
+        }
+        String::from_utf8_lossy(&data).into_owned()
+    }
+
+    /// [`contains_key_material`] with forms already built.
+    pub fn contains_key_material(&self, text: &str) -> bool {
+        let compacted: Vec<u8> = text
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace() && !b.is_ascii_control())
+            .collect();
+        self.as_slice().iter().any(|form| {
+            !form.is_empty()
+                && form.len() <= compacted.len()
+                && compacted.windows(form.len()).any(|window| window == form)
+        })
+    }
+}
+
+pub struct StreamScrubber {
+    compiled: Arc<Compiled>,
+    carry: Vec<u8>,
 }
 
 impl StreamScrubber {
     /// `None` when there is nothing to look for.
     pub fn new(secrets: &[&str]) -> Option<Self> {
-        let secrets = forms(secrets);
-        if secrets.is_empty() {
-            return None;
-        }
-        let prefixes = PrefixTrie::new(&secrets);
-        Some(Self {
-            secrets,
-            prefixes,
-            carry: Vec::new(),
-        })
+        SharedForms::new(secrets).scrubber()
     }
 
     /// Scrubs `chunk` and returns what is safe to send. With `last`, nothing is held back.
     pub fn feed(&mut self, chunk: &[u8], last: bool) -> Bytes {
         let mut data = std::mem::take(&mut self.carry);
         data.extend_from_slice(chunk);
-        for secret in &self.secrets {
-            blank(&mut data, secret);
+        for form in &self.compiled.forms {
+            blank(&mut data, form);
         }
         if !last {
             let keep = self.partial_suffix(&data);
@@ -493,33 +489,21 @@ impl StreamScrubber {
 
     /// The longest suffix of `data` that is a proper prefix of some secret.
     fn partial_suffix(&self, data: &[u8]) -> usize {
-        self.prefixes.longest_suffix(data)
+        self.compiled.longest_suffix(data)
     }
 }
 
 /// Returns `text` with every known form of every secret blanked, for a diagnostic snippet that
 /// is not streamed. The replacement keeps the length, as [`StreamScrubber`] does.
 pub fn scrub_text(text: &str, secrets: &[&str]) -> String {
-    let mut data = text.as_bytes().to_vec();
-    for secret in forms(secrets) {
-        blank(&mut data, &secret);
-    }
-    String::from_utf8_lossy(&data).into_owned()
+    SharedForms::new(secrets).scrub_text(text)
 }
 
 /// Whether `text` still contains a key form after all ASCII whitespace and control bytes are
 /// removed. This catches a key split in ways the explicit forms did not anticipate, before the
 /// printable snippet turns those control bytes into spaces.
 pub fn contains_key_material(text: &str, secrets: &[&str]) -> bool {
-    let compacted: Vec<u8> = text
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace() && !b.is_ascii_control())
-        .collect();
-    forms(secrets).iter().any(|form| {
-        !form.is_empty()
-            && form.len() <= compacted.len()
-            && compacted.windows(form.len()).any(|window| window == form)
-    })
+    SharedForms::new(secrets).contains_key_material(text)
 }
 
 /// Overwrites every occurrence of `secret` in `data` with `[***]` of the same length.
@@ -644,22 +628,70 @@ mod tests {
     }
 
     #[test]
-    fn finding_a_partial_suffix_walks_the_chunk_once_not_every_form() {
+    fn the_held_back_tail_is_the_longest_key_prefix_at_the_end() {
         let key = format!("sk-{}", "x".repeat(97));
-        let scrubber = StreamScrubber::new(&[&key]).unwrap();
+        let scrubber = StreamScrubber::new(&[&key]).expect("scrubber");
         assert!(
-            scrubber.secrets.len() > 100,
+            scrubber.compiled.forms.len() > 100,
             "the key must have many forms for this to be meaningful"
         );
-        let data = b"prefix sk-xxxx";
+        assert_eq!(scrubber.partial_suffix(b"prefix sk-xxxx"), "sk-xxxx".len());
+        assert_eq!(scrubber.partial_suffix(b"sk-xxxx then text"), 0);
+        assert_eq!(scrubber.partial_suffix(b"no key here"), 0);
+        assert_eq!(scrubber.partial_suffix(b""), 0);
+    }
+
+    #[test]
+    fn a_session_sized_key_is_ready_quickly_and_still_scrubbed() {
+        let key = (0..12)
+            .map(|i| format!("c{i}={}", "0123456789abcdef".repeat(4)))
+            .collect::<Vec<_>>()
+            .join("; ");
+        assert!(key.len() > 800);
+        let started = std::time::Instant::now();
+        let mut scrubber = StreamScrubber::new(&[&key]).expect("scrubber");
         assert!(
-            scrubber.partial_suffix(data) > 0,
-            "a key prefix is held back"
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "building the scrubber took {:?}",
+            started.elapsed()
         );
-        assert!(
-            scrubber.prefixes.suffix_steps.load(Ordering::Relaxed) <= data.len(),
-            "suffix work must follow the chunk length, not the form count"
-        );
+        let body = format!("echo {key} end");
+        let (head, tail) = body.as_bytes().split_at(300);
+        let mut out = scrubber.feed(head, false).to_vec();
+        out.extend_from_slice(&scrubber.feed(tail, false));
+        out.extend_from_slice(&scrubber.feed(&[], true));
+        assert_eq!(out.len(), body.len());
+        assert!(!String::from_utf8_lossy(&out).contains("c3="));
+    }
+
+    #[test]
+    fn scrubbers_from_one_set_share_the_compiled_forms() {
+        let shared = SharedForms::new(&[KEY]);
+        let first = shared.scrubber().expect("scrubber");
+        let second = shared.clone().scrubber().expect("scrubber");
+        assert!(Arc::ptr_eq(&first.compiled, &second.compiled));
+        assert!(SharedForms::new(&["short"]).scrubber().is_none());
+    }
+
+    #[test]
+    fn the_held_back_tail_matches_a_scan_of_every_form() {
+        let secrets = ["sk-a/b+c\"d\\e f=1", "Bearer sk-a/b+c\"d\\e f=1"];
+        let shared = SharedForms::new(&secrets);
+        let scrubber = shared.scrubber().expect("scrubber");
+        let forms = shared.as_slice();
+        for form in forms.iter().step_by(7) {
+            for cut in 1..form.len() {
+                let data = [b"x ".as_slice(), &form[..cut]].concat();
+                let expected = (1..=data.len())
+                    .rev()
+                    .find(|&len| {
+                        let tail = &data[data.len() - len..];
+                        forms.iter().any(|f| f.len() > len && f.starts_with(tail))
+                    })
+                    .unwrap_or(0);
+                assert_eq!(scrubber.partial_suffix(&data), expected, "cut {cut}");
+            }
+        }
     }
 
     #[test]

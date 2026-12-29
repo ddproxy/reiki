@@ -29,6 +29,7 @@ use crate::plugins::{
 };
 use crate::pressure::PressureCounter;
 use crate::rewrite::{request_model, rewrite_body};
+use crate::scrub::SharedForms;
 use crate::shaper::bucket::{Bucket, BucketSnapshot, Permit, QuotaSnapshot};
 use crate::shaper::headers::{Observed, observe, observe_at};
 use crate::shaper::{Acquire, KeyLimits, Shaper};
@@ -65,11 +66,29 @@ impl Clock for SystemClock {
 }
 
 #[derive(Clone)]
-pub struct Secret(String);
+pub struct Secret(String, Arc<ScrubCache>);
+
+/// Scrubber forms of one key, per formatted credential. It lives and dies with the key, so a
+/// reload that replaces the key drops them.
+type ScrubCache = Mutex<Vec<(String, SharedForms)>>;
 
 impl Secret {
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(value.into(), Arc::default())
+    }
+
+    /// The forms to scrub for this key sent as `auth_value`, built on first use.
+    fn scrub_forms(&self, auth_value: &str) -> SharedForms {
+        let mut cache = self
+            .1
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, forms)) = cache.iter().find(|(known, _)| known == auth_value) {
+            return forms.clone();
+        }
+        let forms = SharedForms::new(&[self.0.as_str(), auth_value]);
+        cache.push((auth_value.to_owned(), forms.clone()));
+        forms
     }
 
     pub(crate) fn expose(&self) -> &str {
@@ -2347,7 +2366,7 @@ async fn forward(app: &App, fwd: Forward<'_>, body: Bytes) -> Result<Response, B
                 app.persist_state();
             }
             release_held(app, snapshot, stream, held.take());
-            let secrets = [secret.0.as_str(), auth_value.as_str()];
+            let secrets = secret.scrub_forms(&auth_value);
             // A decoded body is read whole below, so its permit can go as soon as that
             // read ends. Everything else streams to the client with the permit attached.
             let buffered = response.is_decoded() && !is_event_stream(&response.headers);
@@ -2397,7 +2416,7 @@ async fn forward(app: &App, fwd: Forward<'_>, body: Bytes) -> Result<Response, B
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let response_headers = response.headers.clone();
-        let secrets = [secret.0.as_str(), auth_value.as_str()];
+        let secrets = secret.scrub_forms(&auth_value);
         let (snippet, read_error, truncated) = read_error_body(response, &secrets).await;
         if let Some(error) = &read_error {
             tracing::warn!(
@@ -2771,7 +2790,7 @@ async fn forward_passthrough(
                 upstream_name,
                 response,
                 parts.method == Method::HEAD,
-                &[],
+                &SharedForms::NONE,
                 Accounting::default(),
             ))
         }
@@ -2918,7 +2937,7 @@ struct FailureNote<'a> {
     /// A configured quota phrase chose this class, so a 402 cools the whole key.
     quota_phrase_matched: bool,
     /// Credentials to scrub from the snippet.
-    secrets: &'a [&'a str],
+    secrets: &'a SharedForms,
     /// False when the caller already added this failure to the ring.
     ring: bool,
 }
@@ -2932,7 +2951,7 @@ impl Default for FailureNote<'_> {
             retry_after: None,
             body: None,
             quota_phrase_matched: false,
-            secrets: &[],
+            secrets: &SharedForms::NONE,
             ring: true,
         }
     }
@@ -3107,12 +3126,12 @@ fn record_ring(entry: RingEntry<'_>) {
         return;
     }
     let retry_after = note.retry_after.map(|value| {
-        let clean = crate::scrub::scrub_text(value, note.secrets);
+        let clean = note.secrets.scrub_text(value);
         printable_snippet_bytes(&clean, crate::failures::MAX_RETRY_AFTER_BYTES)
     });
     let snippet = note.body.map_or_else(String::new, |body| {
-        let clean = crate::scrub::scrub_text(body, note.secrets);
-        if crate::scrub::contains_key_material(&clean, note.secrets) {
+        let clean = note.secrets.scrub_text(body);
+        if note.secrets.contains_key_material(&clean) {
             WITHHELD_NOTE.to_owned()
         } else {
             printable_snippet_bytes(&clean, crate::failures::MAX_NOTE_BYTES)
@@ -3246,9 +3265,9 @@ async fn read_limited(
 /// The flag says the body went on past the cut.
 async fn read_error_body(
     response: UpstreamResponse,
-    secrets: &[&str],
+    secrets: &SharedForms,
 ) -> (Bytes, Option<std::io::Error>, bool) {
-    let longest = crate::scrub::forms(secrets).first().map_or(0, Vec::len);
+    let longest = secrets.as_slice().first().map_or(0, Vec::len);
     let (body, error) = read_limited(response, longest).await;
     let body = scrub(body, secrets);
     if body.len() > MAX_ERROR_BODY {
@@ -3312,9 +3331,9 @@ fn is_account_header(name: &HeaderName) -> bool {
 }
 
 /// Replaces a key (or its formatted credential) an upstream echoed back in text relayed to a client.
-fn scrub(bytes: Bytes, secrets: &[&str]) -> Bytes {
+fn scrub(bytes: Bytes, secrets: &SharedForms) -> Bytes {
     let mut data = bytes;
-    for needle in crate::scrub::forms(secrets) {
+    for needle in secrets.as_slice() {
         let needle = needle.as_slice();
         if !data.windows(needle.len()).any(|w| w == needle) {
             continue;
@@ -3335,7 +3354,7 @@ fn scrub(bytes: Bytes, secrets: &[&str]) -> Bytes {
     data
 }
 
-fn scrub_headers(headers: HeaderMap, secrets: &[&str]) -> HeaderMap {
+fn scrub_headers(headers: HeaderMap, secrets: &SharedForms) -> HeaderMap {
     let mut out = HeaderMap::with_capacity(headers.len());
     for (name, value) in &headers {
         let cleaned = scrub(Bytes::copy_from_slice(value.as_bytes()), secrets);
@@ -3471,7 +3490,7 @@ fn stream_response(
     upstream: &str,
     response: UpstreamResponse,
     is_head: bool,
-    secrets: &[&str],
+    secrets: &SharedForms,
     accounting: Accounting,
 ) -> Response {
     let mut status = response.status;
@@ -3480,7 +3499,7 @@ fn stream_response(
     // `gzip, br` or an unknown name. The body's echoed key cannot be scrubbed in that form, so
     // refuse it instead of handing the raw bytes to a plugin or the client. Bodyless responses
     // have nothing to scrub and keep their headers.
-    if !secrets.is_empty()
+    if !secrets.as_slice().is_empty()
         && is_encoded(&response.headers)
         && !is_head
         && status != StatusCode::NO_CONTENT
@@ -3494,7 +3513,7 @@ fn stream_response(
         );
     }
     // An upstream that echoes the key back must not hand it to a plugin or the client.
-    let echoed_headers = if secrets.is_empty() {
+    let echoed_headers = if secrets.as_slice().is_empty() {
         None
     } else {
         Some(scrub_headers(response.headers.clone(), secrets))
@@ -3510,7 +3529,7 @@ fn stream_response(
     let scrubber = if is_encoded(&response.headers) {
         None
     } else {
-        crate::scrub::StreamScrubber::new(secrets)
+        secrets.scrubber()
     };
     // A compressed body is not the upstream's bytes, so its usage cannot be read here.
     let watch = !response.is_decoded() && !is_encoded(&response.headers);
@@ -4006,6 +4025,16 @@ mod tests {
     }
 
     #[test]
+    fn scrubber_forms_are_built_once_per_key_and_credential() {
+        let key = Secret::new("sk-secret-1234");
+        let first = key.scrub_forms("Bearer sk-secret-1234");
+        let again = key.clone().scrub_forms("Bearer sk-secret-1234");
+        assert!(std::ptr::eq(first.as_slice(), again.as_slice()));
+        let other = key.scrub_forms("token sk-secret-1234");
+        assert!(!std::ptr::eq(first.as_slice(), other.as_slice()));
+    }
+
+    #[test]
     fn the_credential_leads_and_a_colliding_client_header_is_replaced() {
         let mut inbound = HeaderMap::new();
         inbound.insert("user-agent", HeaderValue::from_static("c/1"));
@@ -4235,22 +4264,28 @@ mod tests {
     #[test]
     fn an_echoed_key_is_scrubbed_from_relayed_text() {
         let body = Bytes::from_static(b"bad header: Bearer sk-secret-1234 / sk-secret-1234 end");
-        let out = scrub(body, &["sk-secret-1234", "Bearer sk-secret-1234"]);
+        let out = scrub(
+            body,
+            &SharedForms::new(&["sk-secret-1234", "Bearer sk-secret-1234"]),
+        );
         assert_eq!(
             out,
             Bytes::from_static(b"bad header: [redacted] / [redacted] end")
         );
         // Short values are left alone, they are too likely to be ordinary text.
-        assert_eq!(scrub(Bytes::from_static(b"a b c"), &["b"]), "a b c");
+        assert_eq!(
+            scrub(Bytes::from_static(b"a b c"), &SharedForms::new(&["b"])),
+            "a b c"
+        );
         let mut headers = HeaderMap::new();
         headers.insert("x-echo", HeaderValue::from_static("sk-secret-1234"));
-        let cleaned = scrub_headers(headers, &["sk-secret-1234"]);
+        let cleaned = scrub_headers(headers, &SharedForms::new(&["sk-secret-1234"]));
         assert_eq!(cleaned["x-echo"], "[redacted]");
     }
 
     #[test]
     fn encoded_forms_of_an_echoed_key_are_scrubbed_from_text_and_headers() {
-        let secrets = ["sk-a/b+c\"d-1234"];
+        let secrets = SharedForms::new(&["sk-a/b+c\"d-1234"]);
         let body = Bytes::from_static(
             b"{\"k\":\"sk-a\\/b+c\\\"d-1234\"} sk-a%2Fb%2Bc%22d-1234 c2stYS9iK2MiZC0xMjM0 ok",
         );
@@ -4285,7 +4320,7 @@ mod tests {
                 "up",
                 response,
                 false,
-                &[secret],
+                &SharedForms::new(&[secret]),
                 Accounting::default(),
             );
             assert_eq!(out.status(), StatusCode::BAD_GATEWAY, "{coding}");
@@ -4318,7 +4353,7 @@ mod tests {
             "up",
             response,
             false,
-            &[],
+            &SharedForms::NONE,
             Accounting::default(),
         );
         assert_eq!(out.status(), StatusCode::OK);
@@ -4566,7 +4601,7 @@ mod tests {
             "zen",
             response,
             false,
-            &[],
+            &SharedForms::NONE,
             Accounting::default(),
         );
         assert_eq!(out.status(), PLUGIN_FAILURE_STATUS);
@@ -4642,7 +4677,8 @@ mod tests {
             let mut body = vec![b'x'; MAX_ERROR_BODY - offset];
             body.extend_from_slice(key.as_bytes());
             body.extend(std::iter::repeat_n(b'y', 100));
-            let (cut, error, truncated) = read_error_body(error_response(vec![body]), &[key]).await;
+            let (cut, error, truncated) =
+                read_error_body(error_response(vec![body]), &SharedForms::new(&[key])).await;
             assert!(error.is_none());
             assert!(truncated);
             assert!(cut.len() <= MAX_ERROR_BODY);
@@ -4659,8 +4695,11 @@ mod tests {
         let mut first = vec![b'x'; MAX_ERROR_BODY - 8];
         first.extend_from_slice(&key.as_bytes()[..8]);
         let second = key.as_bytes()[8..].to_vec();
-        let (cut, _, truncated) =
-            read_error_body(error_response(vec![first, second, vec![b'z'; 50]]), &[key]).await;
+        let (cut, _, truncated) = read_error_body(
+            error_response(vec![first, second, vec![b'z'; 50]]),
+            &SharedForms::new(&[key]),
+        )
+        .await;
         assert!(truncated);
         assert!(!String::from_utf8_lossy(&cut).contains("sk-"));
     }
@@ -4668,15 +4707,18 @@ mod tests {
     #[tokio::test]
     async fn a_body_ending_exactly_at_the_cap_is_not_flagged_and_a_longer_one_is() {
         let exact = vec![b'a'; MAX_ERROR_BODY];
-        let (body, _, truncated) = read_error_body(error_response(vec![exact]), &[]).await;
+        let (body, _, truncated) =
+            read_error_body(error_response(vec![exact]), &SharedForms::NONE).await;
         assert_eq!(body.len(), MAX_ERROR_BODY);
         assert!(!truncated);
         let longer = vec![b'a'; MAX_ERROR_BODY + 1];
-        let (body, _, truncated) = read_error_body(error_response(vec![longer]), &[]).await;
+        let (body, _, truncated) =
+            read_error_body(error_response(vec![longer]), &SharedForms::NONE).await;
         assert_eq!(body.len(), MAX_ERROR_BODY);
         assert!(truncated);
         let short = b"small".to_vec();
-        let (body, _, truncated) = read_error_body(error_response(vec![short]), &[]).await;
+        let (body, _, truncated) =
+            read_error_body(error_response(vec![short]), &SharedForms::NONE).await;
         assert_eq!(&body[..], b"small");
         assert!(!truncated);
     }
@@ -4830,7 +4872,7 @@ mod tests {
                 status: Some(429),
                 retry_after: Some("12\n0"),
                 body: Some(&body),
-                secrets: &[secret],
+                secrets: &SharedForms::new(&[secret]),
                 ..FailureNote::default()
             },
             action: FailureAction::Cooldown,
@@ -4868,7 +4910,7 @@ mod tests {
             note: FailureNote {
                 status: Some(402),
                 body: Some(&body),
-                secrets: &[secret],
+                secrets: &SharedForms::new(&[secret]),
                 ..FailureNote::default()
             },
             action: FailureAction::PassThrough,

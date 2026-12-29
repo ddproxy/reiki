@@ -11,12 +11,15 @@ mod timefmt;
 pub use timefmt::{civil_from_days, days_from_civil, format_utc};
 
 use std::any::Any;
-use std::collections::hash_map::RandomState;
 use std::fmt;
-use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::hash_map::RandomState;
+#[cfg(not(target_arch = "wasm32"))]
+use std::hash::{BuildHasher, Hasher};
 
 use bytes::Bytes;
 use http::{HeaderMap, Method, StatusCode};
@@ -26,6 +29,7 @@ use serde_json::Value;
 pub const HOST_KEYS: &[&str] = &["enabled", "on_error", "dry_run", "streams"];
 
 /// A fresh 32-hex-digit request id: a per-process nonce followed by a counter.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn new_request_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     static NONCE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
@@ -40,6 +44,15 @@ pub fn new_request_id() -> String {
     });
     let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{nonce:016x}{counter:016x}")
+}
+
+/// A fresh 32-hex-digit request id. wasm32 has no clock or process id, so only the counter
+/// varies: ids repeat across instances.
+#[cfg(target_arch = "wasm32")]
+pub fn new_request_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{:016x}{counter:016x}", 0)
 }
 
 /// Host facts a plugin may need that are not part of its config table.

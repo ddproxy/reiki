@@ -1,11 +1,14 @@
 //! Replaces sensitive values in request text with stable placeholders.
 
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::hash_map::RandomState;
+#[cfg(not(target_arch = "wasm32"))]
 use std::hash::{BuildHasher, Hasher};
 use std::sync::OnceLock;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::SystemTime;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
@@ -489,19 +492,31 @@ fn same_value(kind: Kind, existing: &str, original: &str) -> bool {
 /// One salt per process, so a config reload keeps the placeholder ids cached upstream.
 fn process_salt() -> [u8; 16] {
     static SALT: OnceLock<[u8; 16]> = OnceLock::new();
-    *SALT.get_or_init(|| {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let mut salt = [0u8; 16];
-        for (i, chunk) in salt.chunks_mut(8).enumerate() {
-            let mut hasher = RandomState::new().build_hasher();
-            hasher.write_u128(nanos);
-            hasher.write_usize(i);
-            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
-        }
-        salt
-    })
+    *SALT.get_or_init(random_salt)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn random_salt() -> [u8; 16] {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut salt = [0u8; 16];
+    for (i, chunk) in salt.chunks_mut(8).enumerate() {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u128(nanos);
+        hasher.write_usize(i);
+        chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+    }
+    salt
+}
+
+/// wasm32 has no clock and `RandomState` is not random there, which would let anyone recompute a
+/// placeholder from a guessed value. No randomness means no masking.
+#[cfg(target_arch = "wasm32")]
+fn random_salt() -> [u8; 16] {
+    let mut salt = [0u8; 16];
+    getrandom::getrandom(&mut salt).expect("the host provides randomness");
+    salt
 }
 
 /// Per-character lowercasing, enough to match names whatever their case. A character whose

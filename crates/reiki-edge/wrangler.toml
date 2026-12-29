@@ -1,0 +1,8 @@
+name = "reiki-edge"
+main = "build/worker/shim.mjs"
+compatibility_date = "2026-05-01"
+
+[build]
+command = "cargo install -q --locked worker-build && worker-build --release"
+
+# The Worker refuses every request until REIKI_CONFIG is set; see docs/edge.md.

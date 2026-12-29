@@ -17,7 +17,10 @@ pub const ADMIN_METRICS_PATH: &str = "/cost/metrics";
 
 /// The current UTC month in `YYYY-MM` form, for the CLI's default export period.
 pub fn current_period() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
     let seconds = state::unix_seconds(SystemTime::now());
+    #[cfg(target_arch = "wasm32")]
+    let seconds = 0i64;
     reiki_plugin::format_utc(seconds, 'T', None, "Z")[..7].to_owned()
 }
 
@@ -324,11 +327,18 @@ pub fn build(table: &toml::Table) -> Result<Box<dyn Plugin>, String> {
         .get("dry_run")
         .and_then(toml::Value::as_bool)
         .unwrap_or(false);
+    #[cfg(not(target_arch = "wasm32"))]
+    let now = SystemTime::now();
+    #[cfg(target_arch = "wasm32")]
+    let now = SystemTime::UNIX_EPOCH;
     Ok(Box::new(CostPlugin {
         config,
-        state: Mutex::new(state::State::load(None, SystemTime::now())),
+        state: Mutex::new(state::State::load(None, now)),
         dry_run,
+        #[cfg(not(target_arch = "wasm32"))]
         clock: Arc::new(SystemTime::now),
+        #[cfg(target_arch = "wasm32")]
+        clock: Arc::new(|| SystemTime::UNIX_EPOCH),
     }))
 }
 

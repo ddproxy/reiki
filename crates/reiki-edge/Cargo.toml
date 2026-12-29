@@ -1,0 +1,34 @@
+[package]
+name = "reiki-edge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Cloudflare Worker prototype for the Reiki redaction path"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bytes = "1"
+http = "1"
+reiki-plugin = { path = "../reiki-plugin" }
+reiki-phi = { path = "../reiki-phi" }
+reiki-finance = { path = "../reiki-finance" }
+reiki-controlled = { path = "../reiki-controlled" }
+reiki-placeholders = { path = "../reiki-placeholders" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1.2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = "0.7"
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }

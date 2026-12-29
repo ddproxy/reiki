@@ -28,6 +28,10 @@
 - **Breaking:** published peer health arrays are bounded at 64 upstreams, 256 keys per upstream, 256 observed entries, 4 host disks and 256 session streams. Each array has a matching `*_truncated` flag and an OpenAPI `maxItems`; readers must use field presence rather than assuming unbounded arrays.
 - Update dashboards, scripts and fleet consumers for renamed wire fields, error envelopes and the admin usage route.
 
+### Fixed
+
+- Response scrubbing no longer slows with the square of the key length, and the scrubber's forms of a key are built once, not per response, and freed when a reload replaces the key.
+
 ### Removed
 
 - **Breaking:** removed `[stream_admin].default_limits`; it was validated but never applied. Delete the table from configs before upgrading.

@@ -142,7 +142,7 @@ fn meta(event: &Event) -> Meta {
             ("response", severity, response.at)
         }
         Event::Finding(finding) => ("finding", SEVERITY_WARNING, finding.at),
-        Event::Shutdown => ("request", SEVERITY_INFO, SystemTime::now()),
+        Event::Shutdown => ("request", SEVERITY_INFO, crate::system_now()),
     };
     Meta {
         msgid,
@@ -175,7 +175,7 @@ pub fn spawn(
                     if syslog_lost > 0
                         && let Some(syslog) = sinks.syslog.as_mut()
                     {
-                        let now = SystemTime::now();
+                        let now = crate::system_now();
                         let note = json!({
                             "v": 1,
                             "event": "dropped",
@@ -197,7 +197,7 @@ pub fn spawn(
                 }
                 let lost = dropped.swap(0, Ordering::Relaxed);
                 if lost > 0 {
-                    let now = SystemTime::now();
+                    let now = crate::system_now();
                     let note = json!({
                         "v": 1,
                         "event": "dropped",

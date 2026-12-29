@@ -21,6 +21,28 @@ use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 
+pub(crate) fn system_now() -> SystemTime {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        SystemTime::UNIX_EPOCH
+    }
+}
+
+pub(crate) fn process_id() -> u32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::process::id()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
+    }
+}
+
 use bytes::Bytes;
 use reiki_plugin::{
     AdminCtx, AdminReply, AttemptCtx, ChunkCtx, Plugin, PluginError, RequestCtx, ResponseHeadCtx,
@@ -124,7 +146,7 @@ impl Drop for RequestState {
                 dropped,
                 warned,
                 Summary {
-                    at: SystemTime::now(),
+                    at: crate::system_now(),
                     id: self.id.clone(),
                     method: self.method.clone(),
                     route: self.route.clone(),
@@ -147,7 +169,7 @@ impl Drop for RequestState {
         }
         let event = Event::Response(ResponseEvent {
             id: std::mem::take(&mut self.id),
-            at: SystemTime::now(),
+            at: crate::system_now(),
             status: self.status,
             duration_ms,
             bytes: self.bytes,
@@ -415,7 +437,7 @@ impl Plugin for RequestLog {
         {
             self.send(Event::Finding(FindingEvent {
                 id: id.to_owned(),
-                at: SystemTime::now(),
+                at: crate::system_now(),
                 stream: stream.to_owned(),
                 plugin: plugin.to_owned(),
                 kind: kind.to_owned(),
@@ -512,7 +534,7 @@ impl Plugin for RequestLog {
         };
         self.send(Event::Request(RequestEvent {
             id,
-            at: SystemTime::now(),
+            at: crate::system_now(),
             stream: ctx.stream.to_owned(),
             upstream: ctx.upstream.to_owned(),
             method: ctx.method.as_str().to_owned(),

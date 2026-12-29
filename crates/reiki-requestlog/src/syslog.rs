@@ -128,7 +128,7 @@ impl Syslog {
             facility,
             app_name,
             hostname: hostname(),
-            procid: std::process::id(),
+            procid: crate::process_id(),
             link: None,
             failing: false,
             retry_at: None,

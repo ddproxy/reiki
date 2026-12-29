@@ -23,6 +23,9 @@ sha2 = "0.11"
 toml = "1.2"
 tracing = "0.1"
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -16,7 +16,7 @@ One owner page per topic. Commands and flags are checked against the CLI definit
 | --- | --- |
 | Start | [Quickstart](quickstart.md), [overview](overview.md), [glossary](glossary.md), [command line](cli.md), [configuration](configuration.md) |
 | Keys and traffic | [Keys and streams](keys.md), [providers](providers.md), [clients](clients.md), [failover](failover.md), [shaping](shaping.md), [dynamic streams](dynamic-streams.md) |
-| Security and data | [Security](security.md), [plugins](plugins.md), [plugin authoring](plugin-authoring.md), [cost](cost.md), [tunnel](tunnel.md), [request log](requestlog.md) |
+| Security and data | [Security](security.md), [plugins](plugins.md), [plugin authoring](plugin-authoring.md), [cost](cost.md), [tunnel](tunnel.md), [request log](requestlog.md), [edge prototype](edge.md) |
 | Operate | [Deploy](deploy.md), [monitoring](monitoring.md), [provider health](provider-health.md), [top](top.md), [troubleshooting](troubleshooting.md) |
 | Repository | [AGENTS](../AGENTS.md), [changelog](../CHANGELOG.md) |
 

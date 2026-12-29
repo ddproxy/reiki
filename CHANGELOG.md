@@ -4,6 +4,7 @@
 
 ### Added
 
+- `crates/reiki-edge`: prototype Cloudflare Worker that blocks or masks a chat request body, configured by `REIKI_CONFIG`; see `docs/edge.md`. The plugin crates it uses no longer read a clock or process id on wasm32.
 - `failure_ring_size` (default 200, max 10000, `0` disables) replaces the fixed 64-entry ring; a smaller cap on reload drops the oldest rows.
 - Failure rows carry `action` (`cooldown`, `rotate`, `pass-through`) and 200-byte snippets; `/v1/failures` and `reiki failures` accept `?stream=`, `reiki top` shows `action`, and `/v1/metrics` gains `reiki_failure_ring_entries` and `reiki_failure_ring_dropped_total`. Query `limit` stays capped at 64.
 - `docs/provider-health.md` and generated `docs/provider-health.openapi.json` describe the peer `/v1/health` contract; `host` and `sessions` are optional extensions, off by default.

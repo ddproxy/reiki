@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use reiki_plugin::format_utc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Entry<'a> {
@@ -63,15 +64,24 @@ impl Journal {
     }
 
     pub fn write(&mut self, entry: &Entry<'_>) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let stamp = format_utc(
-            i64::try_from(now.as_secs()).unwrap_or(i64::MAX),
-            'T',
-            Some(now.subsec_millis()),
-            "Z",
-        );
+        let stamp = {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                format_utc(
+                    i64::try_from(now.as_secs()).unwrap_or(i64::MAX),
+                    'T',
+                    Some(now.subsec_millis()),
+                    "Z",
+                )
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                format_utc(0, 'T', Some(0), "Z")
+            }
+        };
         let line = serde_json::json!({
             "timestamp": stamp,
             "stream": entry.stream,

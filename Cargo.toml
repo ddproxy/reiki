@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/reiki-cost", "crates/reiki-detect", "crates/reiki-finance", "crates/reiki-controlled", "crates/reiki-health", "crates/reiki-metrics", "crates/reiki-phi", "crates/reiki-placeholders", "crates/reiki-plugin", "crates/reiki-redact", "crates/reiki-requestlog", "crates/reiki-toolpolicy", "crates/reiki-top", "crates/reiki-wasm"]
+members = ["crates/reiki-cost", "crates/reiki-detect", "crates/reiki-finance", "crates/reiki-controlled", "crates/reiki-health", "crates/reiki-metrics", "crates/reiki-phi", "crates/reiki-placeholders", "crates/reiki-plugin", "crates/reiki-redact", "crates/reiki-requestlog", "crates/reiki-toolpolicy", "crates/reiki-top", "crates/reiki-wasm", "crates/reiki-edge"]
 resolver = "2"
 
 [package]

@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- Placeholders are restored when the text before them contains an unfinished `[[REIKI_`.
 - Response scrubbing no longer slows with the square of the key length, and the scrubber's forms of a key are built once, not per response, and freed when a reload replaces the key.
 
 ### Removed

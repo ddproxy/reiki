@@ -36,21 +36,20 @@ fn restore(text: &str, reverse: &HashMap<String, String>, secrets: bool) -> Stri
     while let Some(at) = rest.find(HEAD) {
         out.push_str(&rest[..at]);
         let candidate = &rest[at..];
-        match candidate.find(TAIL) {
-            Some(end) if end + TAIL.len() <= MAX_PLACEHOLDER => {
-                let token = &candidate[..end + TAIL.len()];
-                let keep = !secrets && token.starts_with(SECRET_HEAD);
-                out.push_str(match reverse.get(token) {
-                    Some(original) if !keep => original,
-                    _ => token,
-                });
-                rest = &candidate[token.len()..];
-            }
-            _ => {
-                out.push_str(HEAD);
-                rest = &candidate[HEAD.len()..];
-            }
-        }
+        let known = candidate
+            .find(TAIL)
+            .map(|end| end + TAIL.len())
+            .filter(|&len| len <= MAX_PLACEHOLDER)
+            .and_then(|len| reverse.get_key_value(&candidate[..len]));
+        // Step over only the head of an unknown token: a real placeholder may start inside it.
+        let Some((token, original)) = known else {
+            out.push_str(HEAD);
+            rest = &candidate[HEAD.len()..];
+            continue;
+        };
+        let keep = !secrets && token.starts_with(SECRET_HEAD);
+        out.push_str(if keep { token } else { original });
+        rest = &candidate[token.len()..];
     }
     out.push_str(rest);
     out
@@ -801,6 +800,14 @@ mod tests {
             out.extend_from_slice(&chunk);
         }
         out
+    }
+
+    #[test]
+    fn a_placeholder_after_a_stray_head_is_still_restored() {
+        let token = format!("{HEAD}TERM_0123456789abcdef{TAIL}");
+        let reverse = HashMap::from([(token.clone(), "value".to_owned())]);
+        let text = format!("{HEAD}T5c{token} end");
+        assert_eq!(restore_text(&text, &reverse), format!("{HEAD}T5cvalue end"));
     }
 
     #[test]

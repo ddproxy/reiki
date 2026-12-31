@@ -47,7 +47,7 @@ fuzz_target!(|data: &[u8]| {
 
     let _ = reiki::auth::extract_token(&headers, Some(value));
     let _ = reiki_detect::body_is_encoded(&headers);
-    let _ = reiki::shaper::headers::Preset::parse(value);
+    let _ = reiki::shaper::headers::preset_limits(value);
     let _ = reiki::fuzzing::parse_duration(value);
 
     let observed = reiki::fuzzing::observe_at(&headers, 0);
